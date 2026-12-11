@@ -1,0 +1,12 @@
+node_modules/
+target/
+test-ledger/
+.anchor/
+dist/
+.next/
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store
+*.tsbuildinfo
