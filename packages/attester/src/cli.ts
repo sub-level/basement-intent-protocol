@@ -15,7 +15,8 @@ async function main() {
 
   const demoAttester = Keypair.generate();
   const demoIntent = Keypair.generate().publicKey;
-  const bundle = signSnapshotForIntent(demoAttester, demoIntent, snapshot);
+  // Demo only: a throwaway key and intent, so an in-memory counter (sequence 1) is enough.
+  const bundle = signSnapshotForIntent(demoAttester, demoIntent, snapshot, { next: () => 1n });
 
   console.log(
     JSON.stringify(
@@ -31,6 +32,9 @@ async function main() {
         mintAuthorityActive: snapshot.mintAuthorityActive,
         freezeAuthorityActive: snapshot.freezeAuthorityActive,
         gtScore: snapshot.gtScore,
+        sequence: bundle.attestation.sequence.toString(),
+        sourceUpdatedAt: snapshot.sourceUpdatedAtSecs,
+        sourceUpdatedAtIsFetchTime: snapshot.sourceUpdatedAtIsFetchTime,
         ed25519InstructionBytes: bundle.ed25519Instruction.data.length,
         attesterPubkey: demoAttester.publicKey.toBase58(),
         intentPubkey: demoIntent.toBase58(),

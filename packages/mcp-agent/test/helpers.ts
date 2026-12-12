@@ -200,6 +200,11 @@ export async function setIntent(
     bump: 255,
     escrowBump: 253,
     assetId: f.assetId,
+    protocolFeeBps: 50,
+    keeperFeeBps: 25,
+    lastSequence: new BN(4),
+    lastSourceUpdatedAt: new BN(NOW_SECS - 45),
+    reserved: new Array(64).fill(0),
   });
   connection.set(intent, programId, data);
   const [escrow] = deriveEscrowPda(intent, programId);

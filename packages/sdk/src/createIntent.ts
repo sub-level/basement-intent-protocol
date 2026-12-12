@@ -30,7 +30,9 @@ export const INTENT_V0_DISCRIMINATOR = Buffer.from([156, 139, 33, 200, 52, 214, 
 
 /**
  * Byte offset of `IntentV0.status` in account data (8-byte discriminator + every fixed-size
- * field before it). `asset_id` is the only variable-length field and is stored last.
+ * field before it). Every field up to `asset_id` (offset 218) has a fixed offset. `asset_id` is
+ * the only variable-length field; `protocol_fee_bps`, `keeper_fee_bps` and `last_sequence` follow
+ * it, so their offsets depend on its length: decode them with the IDL coder.
  */
 export const INTENT_V0_STATUS_OFFSET = 215;
 export const INTENT_STATUS_ARMED = 0;

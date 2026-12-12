@@ -8,7 +8,7 @@ pub mod oracle;
 pub mod state;
 
 use instructions::*;
-use state::MarketAttestationV0;
+use state::MarketAttestationV1;
 
 declare_id!("7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ");
 
@@ -34,11 +34,11 @@ pub mod intent_vault {
         instructions::create_intent_v0::handler(ctx, args)
     }
 
-    pub fn record_tick_v0(
-        ctx: Context<RecordTickV0>,
-        attestation: MarketAttestationV0,
+    pub fn record_tick_v1(
+        ctx: Context<RecordTickV1>,
+        attestation: MarketAttestationV1,
     ) -> Result<()> {
-        instructions::record_tick_v0::handler(ctx, attestation)
+        instructions::record_tick_v1::handler(ctx, attestation)
     }
 
     pub fn execute_intent_v0(
@@ -50,5 +50,24 @@ pub mod intent_vault {
 
     pub fn revoke_intent_v0(ctx: Context<RevokeIntentV0>) -> Result<()> {
         instructions::revoke_intent_v0::handler(ctx)
+    }
+
+    pub fn refund_expired_intent_v0(ctx: Context<RefundExpiredIntentV0>) -> Result<()> {
+        instructions::refund_expired_intent_v0::handler(ctx)
+    }
+
+    pub fn propose_authority_v0(
+        ctx: Context<ProposeAuthorityV0>,
+        args: ProposeAuthorityArgsV0,
+    ) -> Result<()> {
+        instructions::propose_authority_v0::handler(ctx, args)
+    }
+
+    pub fn accept_authority_v0(ctx: Context<AcceptAuthorityV0>) -> Result<()> {
+        instructions::accept_authority_v0::handler(ctx)
+    }
+
+    pub fn cancel_authority_transfer_v0(ctx: Context<CancelAuthorityTransferV0>) -> Result<()> {
+        instructions::cancel_authority_transfer_v0::handler(ctx)
     }
 }

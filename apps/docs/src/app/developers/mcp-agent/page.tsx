@@ -120,7 +120,9 @@ claude mcp add basement-intents \\
       <p>
         Live CoinGecko data from the attester&apos;s client, the same data a keeper signs. Input:{" "}
         <C>asset_id</C>. Returns <C>price_usd</C>, <C>price_e8</C>, <C>volume_24h_usd</C>,{" "}
-        <C>observed_at</C>, <C>source</C>, and <C>attribution</C>. For <C>sol:</C> assets it also returns{" "}
+        <C>observed_at</C>, <C>source_updated_at</C> (the time the attester would sign as{" "}
+        <C>source_updated_at</C>), <C>source_updated_at_is_fetch_time</C> (true for <C>sol:</C>, where
+        CoinGecko reports no price update time), <C>source</C>, and <C>attribution</C>. For <C>sol:</C> assets it also returns{" "}
         <C>pool_liquidity_usd</C>, <C>pool_liquidity_usd_e2</C>, <C>top10_holder_bps</C>,{" "}
         <C>mint_authority_active</C>, <C>freeze_authority_active</C>, and <C>gt_score</C>. Missing holder
         or authority data is reported as worst case. The result text ends with &quot;Price data by
@@ -165,16 +167,19 @@ claude mcp add basement-intents \\
         <C>required_signers</C>, <C>recent_blockhash</C>, <C>last_valid_block_height</C>, <C>intent</C>,{" "}
         <C>intent_id</C>, <C>escrow_token_account</C>, <C>owner_token_account</C>, <C>token_program</C>,{" "}
         <C>mint_decimals</C>, and the exact onchain <C>args</C>. The summary states the escrow amount,
-        trigger, confirmations, expiry, payout range, and current fee bps. Sign before the blockhash
+        trigger, confirmations, expiry, payout range, and the current fee bps, which the intent stores
+        at creation and execution charges. Sign before the blockhash
         expires, or call the tool again.
       </p>
 
       <H3 id="get_intent">get_intent</H3>
       <p>
         Input: <C>intent</C> (pubkey). Decodes the account with the program&apos;s Anchor coder after
-        checking that the program owns it. Returns every <C>IntentV0</C> field with its Rust name, plus{" "}
-        <C>escrow_token_account</C>, <C>target_price_usd</C>, and <C>expires_at_iso</C>. Execute and
-        revoke close the intent account, so a missing account refuses with{" "}
+        checking that the program owns it. Returns the <C>IntentV0</C> fields with their Rust names
+        (including <C>protocol_fee_bps</C>, <C>keeper_fee_bps</C>, <C>last_sequence</C>, and{" "}
+        <C>last_source_updated_at</C>; not the bumps or <C>_reserved</C>), plus{" "}
+        <C>escrow_token_account</C>, <C>target_price_usd</C>, and <C>expires_at_iso</C>. Execute,
+        revoke, and the expired refund close the intent account, so a missing account refuses with{" "}
         <C>IntentNotFound: intent &lt;address&gt; not found, it may have been executed or revoked
         (closed)</C>.
       </p>

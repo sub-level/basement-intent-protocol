@@ -8,6 +8,7 @@ export const INTENT_VAULT_PROGRAM_ID = new PublicKey(
 export const PROTOCOL_CONFIG_SEED = Buffer.from("protocol_config");
 export const INTENT_SEED = Buffer.from("intent");
 export const ESCROW_SEED = Buffer.from("escrow");
+export const PENDING_AUTHORITY_SEED = Buffer.from("pending_authority");
 
 export function deriveProtocolConfigPda(
   programId: PublicKey = INTENT_VAULT_PROGRAM_ID
@@ -32,6 +33,17 @@ export function deriveEscrowPda(
 ): [PublicKey, number] {
   return PublicKey.findProgramAddressSync(
     [ESCROW_SEED, intent.toBuffer()],
+    programId
+  );
+}
+
+/** `PendingAuthorityV0` PDA: `["pending_authority", protocol_config]`. */
+export function derivePendingAuthorityPda(
+  programId: PublicKey = INTENT_VAULT_PROGRAM_ID
+): [PublicKey, number] {
+  const [protocolConfig] = deriveProtocolConfigPda(programId);
+  return PublicKey.findProgramAddressSync(
+    [PENDING_AUTHORITY_SEED, protocolConfig.toBuffer()],
     programId
   );
 }

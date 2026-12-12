@@ -11,14 +11,15 @@ Static wallet spending limits (Squads, Crossmint, Turnkey) only check **who** an
 **Basement Intent Protocol** enforces market reality **onchain** on Solana:
 
 1. **Non-Custodial Intent PDAs (`intent_vault`):** Users escrow SPL or Token-2022 tokens (e.g., USDC) with hard onchain rules: trigger asset, target price, minimum DEX pool liquidity, token security flags (mint authority, freeze authority, top-10 holder concentration), max spend ceiling, exact destination owner, and expiry.
-2. **Signed CoinGecko Market Proofs:** Keepers attach Ed25519-signed CoinGecko attestations bound to `(domain, program_id, intent_pubkey, asset_id_hash, price_e8, pool_liquidity_usd_e2, top10_holder_bps, security_flags, timestamp)`.
+2. **Signed CoinGecko Market Proofs:** Keepers attach Ed25519-signed CoinGecko attestations (`MarketAttestationV1`, 157 bytes) bound to `(domain "BASEMENT_INTENT_V1", program_id, intent_pubkey, asset_id_hash, price_e8, pool_liquidity_usd_e2, top10_holder_bps, security_flags, timestamp, sequence, source_updated_at)`. `sequence` is the attester's per-intent counter (1, 2, 3, ... for every reading it signs, hit or miss); `source_updated_at` is CoinGecko's own update time for the price.
 3. **4 Fail-Safe Onchain Guardrails:**
-   - Rejects `price == 0`, stale proofs (older than `max_attestation_age_secs`, 1–300 s; 30 s on devnet), future timestamps, and invalid/tampered Ed25519 signatures.
-   - Requires **spaced confirmations in a row** (1–5 per intent, 2 by default; `confirmation_cooldown_secs` apart, 10 s–1 day when more than one is required, and the spacing must fit before expiry) + strictly increasing timestamps (`ReplayAttestation`) so 1-second glitches or replays cannot fire orders. A signed reading that misses the trigger or a guard resets the count to 0 (`IntentTickMissedV0`).
+   - Rejects `price == 0`, stale proofs (older than `max_attestation_age_secs`, 1–60 s; 30 s on devnet), future timestamps, invalid/tampered Ed25519 signatures, a reused or older `sequence` (`StaleSequence`), and a `source_updated_at` after the timestamp (`InvalidSourceTimestamp`).
+   - Requires **spaced confirmations in a row** (1–5 per intent, 2 by default; `confirmation_cooldown_secs` apart, 10 s–1 day when more than one is required, and the spacing must fit before expiry) + strictly increasing timestamps (`ReplayAttestation`) so 1-second glitches or replays cannot fire orders. A signed reading that misses the trigger or a guard, or whose CoinGecko source is more than 900 s old (`SourceStale`), resets the count to 0 (`IntentTickMissedV0`). A hit counts only when its `sequence` is the last one + 1, so a keeper that withholds a signed miss leaves a gap and the count restarts at 1; a hit on the same CoinGecko update as the last confirmation is recorded but not counted.
    - Enforces minimum DEX pool liquidity, revoked mint/freeze authority, and top-10 holder concentration caps directly in Rust.
    - Rejects Token-2022 escrow mints with a transfer fee, transfer hook, or permanent delegate at create.
    - Only the program's upgrade authority can run `initialize_protocol_v0`.
-   - Enforces hard spend ceilings (`ExceedsMaxSpend`), exact fee splits (`u128` checked math), automatic unspent refunds, and 1-tx owner revoke. Execute and revoke close both the escrow and the intent account, so all rent SOL goes back to the owner.
+   - Enforces hard spend ceilings (`ExceedsMaxSpend`), exact fee splits (`u128` checked math) at the fee rates fixed on the intent at create, automatic unspent refunds, and 1-tx owner revoke. After expiry anyone can call `refund_expired_intent_v0` (works while paused, pays only the owner). Execute, revoke, and the expired refund close both the escrow and the intent account, so all rent SOL goes back to the owner.
+   - Authority changes take two steps (`propose_authority_v0`, then `accept_authority_v0` signed by the new key).
 
 ## Any CoinGecko Asset, No Registry
 
@@ -34,7 +35,8 @@ Rejected onchain with named errors: `EmptyAssetId`, `AssetIdTooLong` (> 64 bytes
 ## How CoinGecko API Is Used
 
 - **`sol:` assets** (`packages/attester`): `/onchain/networks/solana/tokens/{mint}?include=top_pools` gives the USD price and the reserve of the deepest top pool; `/onchain/networks/solana/tokens/{mint}/info` gives `mint_authority`, `freeze_authority`, and `holders.distribution_percentage.top_10`. A missing price or pool reserve throws (no attestation). Missing authority or holder data is attested as worst case (authority active, top-10 = 100%), so any intent that checks it is rejected onchain.
-- **`cg:` assets** (`packages/attester`): `/simple/price` gives the USD price for any coin id, including tokenized stocks (xStocks) and commodities (PAX Gold). The attestation carries pool liquidity 0, top-10 0 bps, and security flags 0; the intent's neutral guards make those fields inert. A missing or zero price throws.
+- **`cg:` assets** (`packages/attester`): `/simple/price` (with `include_last_updated_at=true`) gives the USD price and its `last_updated_at` for any coin id, including tokenized stocks (xStocks) and commodities (PAX Gold). The attestation carries pool liquidity 0, top-10 0 bps, and security flags 0; the intent's neutral guards make those fields inert. A missing or zero price, or a missing `last_updated_at`, throws.
+- **`source_updated_at`**: `cg:` readings sign CoinGecko's `last_updated_at`. The onchain token endpoint has no price update time, so `sol:` readings sign the attester's fetch time.
 - **Name resolution** (`packages/mcp-agent`): `/search?query=` resolves coin and stock names to `cg:` ids; `/onchain/search/pools?query=&network=solana` resolves long-tail Solana tokens to `sol:<mint>`. When a prompt asks for pool/holder guards, the Solana pool result is preferred because only `sol:` assets carry that data. `KNOWN_ASSETS` is only a shortcut list.
 - **Historical grounding** (`packages/mcp-agent`): `/coins/{id}/market_chart` gives 30-day min/max, drawdown, and how often the trigger would have fired.
 - The API key is read server-side from `COINGECKO_API_KEY`; every client fails at startup when it is unset.
@@ -50,29 +52,33 @@ If WIF drops below $0.30 with $100k liquidity, spend up to 50 USDC on this PSA 1
 ## How Solana Is Used
 
 - **Anchor Program (`programs/intent_vault`, Program ID `7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ`):**
-  - `initialize_protocol_v0` / `update_protocol_v0` — global `ProtocolConfigV0` PDA (attester key, fee caps, pause switch). Initialize takes `program` + `program_data` and only accepts the upgrade authority (`UnauthorizedInitializer`).
-  - `create_intent_v0` — validates `asset_id`, computes `asset_id_hash`, creates the `IntentV0` PDA + `escrow_token_account` PDA using **Token-2022 / SPL `token_interface`** and `transfer_checked`.
-  - `record_tick_v0` — verifies the preceding Solana **Ed25519 precompile instruction** via `sysvar::instructions` and enforces price, freshness, and replay checks (errors). A genuine reading that fails the liquidity, holder, authority, or trigger check is a miss: `confirmations` resets to 0. A hit adds a confirmation (cooldown applies, capped at `required_confirmations`).
-  - `execute_intent_v0` — settles net funds to `destination_owner`, splits protocol + keeper fees, refunds unspent tokens, and closes the escrow and the intent, returning their rent SOL to the intent owner.
+  - `initialize_protocol_v0` / `update_protocol_v0` — global `ProtocolConfigV0` PDA (attester key, fee caps, max attestation age 1–60 s, pause switch). Initialize takes `program` + `program_data` and only accepts the upgrade authority (`UnauthorizedInitializer`); update only accepts the stored authority (`UnauthorizedAuthority`).
+  - `propose_authority_v0` / `accept_authority_v0` / `cancel_authority_transfer_v0` — two-step authority transfer through a `PendingAuthorityV0` PDA (`["pending_authority", protocol_config]`). One transfer at a time; the rent returns to the proposing authority. Before mainnet, move the authority to a multisig (e.g. Squads) this way.
+  - `create_intent_v0` — validates `asset_id`, computes `asset_id_hash`, copies the current fee rates into the intent, creates the `IntentV0` PDA + `escrow_token_account` PDA using **Token-2022 / SPL `token_interface`** and `transfer_checked`.
+  - `record_tick_v1` — verifies the preceding Solana **Ed25519 precompile instruction** via `sysvar::instructions` and enforces price, freshness, replay, sequence, and source-time checks (errors). A genuine reading that fails the source age, liquidity, holder, authority, or trigger check is a miss: `confirmations` resets to 0. A hit adds a confirmation when it is the next sequence of a run with a newer CoinGecko update (cooldown applies, capped at `required_confirmations`); a sequence gap restarts at 1; an unchanged source is recorded without counting. Replaces `record_tick_v0`, so V0 clients fail with an unknown instruction.
+  - `execute_intent_v0` — settles net funds to `destination_owner`, splits protocol + keeper fees at the intent's stored rates, refunds unspent tokens, and closes the escrow and the intent, returning their rent SOL to the intent owner.
   - `revoke_intent_v0` — instant 1-tx user cancel returning 100% of escrowed tokens and closing the escrow and intent (rent SOL back to the owner).
-- **Events:** `IntentCreatedV0`, `IntentTickRecordedV0`, `IntentTickMissedV0`, `IntentExecutedV0`, `IntentRevokedV0`, each carrying the intent pubkey and `asset_id`, so indexers can follow intents from logs.
-- **`IntentV0` layout:** every fixed-size field has a fixed offset; `asset_id` is stored last. `status` is at byte 215 (`INTENT_V0_STATUS_OFFSET` in the SDK), which the keeper's `scan` mode uses as a `getProgramAccounts` memcmp filter for Armed intents.
-- **SDK (`packages/sdk`):** `buildCreateIntentV0Instruction(owner, assetId, args, accounts)` builds the instruction without Anchor or the IDL so any wallet app can compose it into its own transaction; plus `parseAssetId`, `deriveIntentPda`, `deriveEscrowPda`, `COIN_ASSET_NEUTRAL_GUARDS`.
-- **Keeper (`packages/keeper`):** resolves each intent's CoinGecko source from its onchain `asset_id`, signs the attestation, and records hits, records misses when `confirmations > 0` (to reset the count), or settles. `scan` steps every Armed intent.
+  - `refund_expired_intent_v0` — permissionless once `expires_at` has passed (`IntentNotExpired` before), also while paused: returns the whole escrow to the owner's token account and closes the escrow and intent (rent SOL back to the owner).
+- **Events:** `IntentCreatedV0`, `IntentTickRecordedV0`, `IntentTickMissedV0`, `IntentExecutedV0`, `IntentRevokedV0`, `IntentExpiredRefundedV0`, each carrying the intent pubkey and `asset_id`, so indexers can follow intents from logs; plus `ProtocolAuthorityTransferredV0`.
+- **`IntentV0` layout:** every field up to `asset_id` (offset 218) has a fixed offset. `status` is at byte 215 (`INTENT_V0_STATUS_OFFSET` in the SDK), which the keeper's `scan` mode uses as a `getProgramAccounts` memcmp filter for Armed intents. After `asset_id` come `protocol_fee_bps`, `keeper_fee_bps`, `last_sequence`, `last_source_updated_at`, and 64 zeroed `_reserved` bytes (370 bytes in all); new fields are carved from `_reserved` so existing accounts keep decoding.
+- **SDK (`packages/sdk`):** `buildCreateIntentV0Instruction(owner, assetId, args, accounts)` and `buildRecordTickV1Instruction(keeper, intent, attestation)` build instructions without Anchor or the IDL so any wallet app can compose them into its own transaction; plus `serializeAttestationMessage`, `buildEd25519AttestationIx`, `parseAssetId`, `deriveIntentPda`, `deriveEscrowPda`, `derivePendingAuthorityPda`, `COIN_ASSET_NEUTRAL_GUARDS`.
+- **Attester (`packages/attester`):** keeps a persistent per-intent sequence counter in a JSON file (`ATTESTER_SEQUENCE_STORE`, default `.attester-sequences.json`, gitignored), written atomically and incremented before each signature, so no `(intent, sequence)` is ever signed twice.
+- **Keeper (`packages/keeper`):** resolves each intent's CoinGecko source from its onchain `asset_id`, signs the attestation, and records hits, records misses when `confirmations > 0` (so the stored count reads 0), refunds expired intents, or settles. It never signs a miss when `confirmations == 0`, a hit on an unchanged CoinGecko update, or a hit inside the cooldown. `scan` steps every Armed intent.
 
 ## Repo Layout
 
 ```text
 basement-intent-protocol/
 ├── programs/intent_vault/   # Solana Anchor program (Rust, Token-2022 compatible)
-├── packages/sdk/            # asset id parsing, PDA helpers, create_intent_v0 builder, Ed25519 attestation builder
-├── packages/attester/       # CoinGecko client (sol:/cg: snapshots, search) + Ed25519 signer
+├── packages/sdk/            # asset id parsing, PDA helpers, create_intent_v0 + record_tick_v1 builders, Ed25519 attestation builder
+├── packages/attester/       # CoinGecko client (sol:/cg: snapshots, search) + Ed25519 signer + per-intent sequence store
 ├── packages/mcp-agent/      # MCP server (stdio, non-custodial) + natural-language parser, CoinGecko name resolution + grounding
 ├── packages/keeper/         # Keeper: step one intent or scan all Armed intents
 ├── apps/web/                # Next.js 15 live demo UI (Intent Builder, Markets, Guardrails)
 ├── scripts/devnet-init.ts   # initialize_protocol_v0 on devnet
+├── tests/attester_sequence_store.ts # Attester sequence store (start at 1, persist, fail closed)
 ├── tests/intent_vault.ts    # Lifecycle, SDK builder parity, events, keeper scan filter
-├── tests/security.ts        # Adversarial suite incl. asset id validation errors
+├── tests/security.ts        # Adversarial suite: asset ids, sequence gaps, fixed fees, expired refunds, authority transfer
 └── docs/standards/          # On-chain Rust & TypeScript engineering standards
 ```
 
@@ -90,7 +96,7 @@ pnpm install
 anchor build --no-idl
 RUSTUP_TOOLCHAIN=nightly-2025-02-03 anchor idl build -p intent_vault -o target/idl/intent_vault.json -t target/types/intent_vault.ts
 
-# 4. Run Rust unit tests and the localnet suite (20 tests). Anchor.toml sets [test] upgradeable = true
+# 4. Run Rust unit tests and the localnet suite. Anchor.toml sets [test] upgradeable = true
 #    so the provider wallet is the program's upgrade authority, which initialize_protocol_v0 requires.
 cargo test -p intent_vault
 anchor test --skip-build
@@ -101,14 +107,15 @@ npx tsx packages/attester/src/cli.ts sol:DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1p
 npx tsx packages/attester/src/cli.ts cg:nvidia-xstock
 npx tsx packages/mcp-agent/src/cli.ts "If NVDAx drops below \$160, spend up to 300 USDC on this PSA 10 Charizard slab"
 
-# 6. Keeper: step every Armed intent (needs SOLANA_RPC_URL, KEEPER_/ATTESTER_KEYPAIR_PATH)
+# 6. Keeper: step every Armed intent (needs SOLANA_RPC_URL, KEEPER_/ATTESTER_KEYPAIR_PATH;
+#    ATTESTER_SEQUENCE_STORE optional, default .attester-sequences.json — keep it with the attester key)
 npx tsx packages/keeper/src/cli.ts scan
 
 # 7. Devnet: deploy, then initialize the protocol config
 # Devnet only accepts sBPF v3 programs; needs Agave CLI 2.3+
 (cd programs/intent_vault && cargo build-sbf --tools-version v1.57 --arch v3)
 solana program deploy target/deploy/intent_vault.so --program-id 7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ -u devnet
-npx tsx scripts/devnet-init.ts   # AUTHORITY_KEYPAIR_PATH must be the upgrade authority
+npx tsx scripts/devnet-init.ts   # AUTHORITY_KEYPAIR_PATH must be the upgrade authority; the attester must be a different, dedicated key
 
 # 8. Start the Next.js demo web app (http://localhost:3030)
 set -a && source .env && set +a
@@ -129,7 +136,7 @@ Needs `SOLANA_RPC_URL`, `SOLANA_CLUSTER`, `COINGECKO_API_KEY` and the IDL from `
 
 ## Known Limitations
 
-Unaudited: needs a professional security audit before mainnet. Not fixed in V0: fees are read at execute time (the authority can raise them within the 1% + 0.5% caps for existing intents); the authority cannot be rotated and should be a multisig; attestations are not bound to a cluster, so use a separate attester key per cluster and never the deploy wallet; a keeper can still withhold miss ticks (the real fix is a signed sequence number in a future attestation version); the trigger is not re-checked at execute (the last confirmation can be up to `max_attestation_age_secs` old); a freeze authority on the escrow mint can lock escrowed funds. Details: `apps/docs` → Safety model.
+Unaudited: needs a professional security audit before mainnet. Still true: a freeze authority on the escrow mint can lock escrowed funds (not rejected, because USDC has one); the trigger is not re-checked at execute (the last confirmation can be up to `max_attestation_age_secs` old, capped at 60 s, 30 s on devnet); for `sol:` assets `source_updated_at` is the attester's fetch time, since CoinGecko's onchain token endpoint has no price update time; every reading rests on one attester key. Signatures bind the program id, not the cluster: mainnet must use a new program id and a new attester key (never the authority or deploy wallet), and the authority should be moved to a multisig (e.g. Squads) with the two-step transfer. Upgrading devnet: existing `IntentV0` accounts are the old 286-byte size and no longer deserialize, so revoke live intents first. Details: `apps/docs` → Safety model.
 
 ## Built From 1 Dec 2026 Onwards
 

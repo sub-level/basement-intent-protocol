@@ -24,14 +24,14 @@ export default function CoinGeckoPage() {
           [
             <C key="e">/onchain/networks/solana/tokens/{"{mint}"}?include=top_pools</C>,
             "Attester",
-            "sol: price and the reserve of the deepest top pool",
+            "sol: price and the reserve of the deepest top pool. It has no price update time, so the attester signs its fetch time as source_updated_at",
           ],
           [
             <C key="e">/onchain/networks/solana/tokens/{"{mint}"}/info</C>,
             "Attester",
             "Mint authority, freeze authority, top 10 holder share",
           ],
-          [<C key="e">/simple/price</C>, "Attester", "cg: price in USD"],
+          [<C key="e">/simple/price</C>, "Attester", "cg: price in USD and last_updated_at (signed as source_updated_at)"],
           [<C key="e">/search</C>, "Attester client, MCP agent", "Resolve coin and stock names to cg: ids"],
           [
             <C key="e">/onchain/search/pools?network=solana</C>,

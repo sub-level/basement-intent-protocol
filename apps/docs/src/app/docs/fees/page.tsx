@@ -20,7 +20,8 @@ export default function FeesPage() {
       />
       <p>
         The authority sets both rates in <C>ProtocolConfigV0</C>. The program rejects any value above
-        its cap with <C>FeeTooHigh</C>. The devnet values are the ones <C>scripts/devnet-init.ts</C>{" "}
+        its cap with <C>FeeTooHigh</C>. <C>create_intent_v0</C> copies the current rates into the intent
+        (<C>IntentV0.protocol_fee_bps</C>, <C>IntentV0.keeper_fee_bps</C>), and execution charges those. The devnet values are the ones <C>scripts/devnet-init.ts</C>{" "}
         passes to <C>initialize_protocol_v0</C>.
       </p>
 
@@ -59,19 +60,20 @@ refund       = escrow balance - spend_amount              -> intent owner
         <li>
           The owner pays rent for the <C>IntentV0</C> account and the escrow token account at creation.
         </li>
-        <li>On execute or revoke, the escrow token account is closed and its rent goes to the owner.</li>
-        <li>The <C>IntentV0</C> account is not closed, so its rent is not returned.</li>
         <li>
-          The keeper signs and pays transaction fees for <C>record_tick_v0</C> and{" "}
-          <C>execute_intent_v0</C>.
+          On execute, revoke, or the expired refund, the escrow token account and the <C>IntentV0</C>{" "}
+          account are closed and the rent of both goes to the owner.
+        </li>
+        <li>
+          The keeper signs and pays transaction fees for <C>record_tick_v1</C>,{" "}
+          <C>execute_intent_v0</C>, and <C>refund_expired_intent_v0</C>.
         </li>
       </ul>
 
-      <Callout title="Rates are read at execution">
+      <Callout title="Rates are fixed at creation">
         <p>
-          The intent does not store fee rates. Execution uses the rates in <C>ProtocolConfigV0</C> at
-          that moment, so an authority update between creation and execution applies, within the caps
-          above.
+          Each intent stores the fee rates in force when it was created, and execution uses those. An
+          authority update to the config applies only to intents created afterwards.
         </p>
       </Callout>
     </Page>

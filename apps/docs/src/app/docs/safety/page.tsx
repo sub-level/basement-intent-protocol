@@ -28,12 +28,16 @@ export default function SafetyPage() {
         <li>
           <strong>Signed, fresh, bound readings.</strong> Each reading must be signed by the configured
           attester, be no older than the maximum attestation age, be at most 15 s in the future, and be
-          bound to this program, this intent, and this asset.
+          bound to this program, this intent, and this asset. CoinGecko&apos;s own update time for the
+          price must be within 900 s, or the reading is a miss.
         </li>
         <li>
           <strong>No replay.</strong> Each reading&apos;s timestamp must be strictly after the last one
           recorded for the intent, and the first must be strictly after the intent&apos;s creation time.
-          Execute and revoke close the intent account, and the owner can create a new intent at the same
+          Each reading also carries the attester&apos;s per-intent sequence, which must be strictly
+          greater than the last one recorded, so a signed reading counts at most once. Execute, revoke,
+          and the expired refund close the intent account, and the owner can create a new intent at the
+          same
           address with the same <C>intent_id</C>. The creation-time rule means a reading signed for the
           old intent, even one still within the maximum attestation age, cannot count toward the new
           one.
@@ -41,7 +45,10 @@ export default function SafetyPage() {
         <li>
           <strong>Spaced confirmations.</strong> Several readings in a row that meet the trigger, at least
           10 s apart when more than one is required, and a reset if they are too far apart. A signed
-          reading that misses the trigger or a market guard resets the count to 0. The spacing must fit
+          reading that misses the trigger or a market guard resets the count to 0. A hit counts only
+          when it directly follows the last recorded reading in the attester&apos;s sequence, so a
+          keeper that withholds a signed miss leaves a gap and the count restarts at 1. A reading on the
+          same CoinGecko update as the last confirmation does not count again. The spacing must fit
           before the intent expires.
         </li>
         <li>
@@ -57,7 +64,17 @@ export default function SafetyPage() {
         </li>
         <li>
           <strong>Owner exit.</strong> The owner can revoke an Armed intent at any time, including while
-          the protocol is paused, and get the full escrow balance back.
+          the protocol is paused, and get the full escrow balance back. After expiry anyone can call{" "}
+          <C>refund_expired_intent_v0</C>, which also works while paused and can only pay the owner.
+        </li>
+        <li>
+          <strong>Fees fixed at create.</strong> Each intent stores the fee rates in force when it was
+          created, and execution charges those. A later config change applies only to new intents.
+        </li>
+        <li>
+          <strong>Two-step authority transfer.</strong> The authority proposes a new key, and the
+          change happens only when that key signs <C>accept_authority_v0</C>, so a typo cannot hand the
+          protocol to a key nobody holds.
         </li>
         <li>
           <strong>Checked math.</strong> Fee math widens to 128 bits and fails on overflow.
@@ -77,8 +94,17 @@ export default function SafetyPage() {
         </li>
         <li>
           <strong>The authority key.</strong> The authority can rotate the attester, change the treasury
-          owner, change fees within the caps, change the maximum attestation age within 1 to 300 s, and
-          pause the protocol. These changes apply to existing intents.
+          owner, change fees within the caps (for new intents only), change the maximum attestation age
+          within 1 to 60 s, pause the protocol, and transfer the authority. Attester, treasury, age, and
+          pause changes apply to existing intents. Before mainnet, transfer the authority to a multisig
+          (for example a Squads vault) with the two-step transfer.
+        </li>
+        <li>
+          <strong>The attester&apos;s sequence store.</strong> The attester must never sign two readings
+          with the same sequence for one intent. The reference attester keeps its counters in a file (
+          <C>ATTESTER_SEQUENCE_STORE</C>); losing it makes the program reject that attester&apos;s
+          readings for existing intents (<C>StaleSequence</C>), and two attester processes sharing one
+          file could reuse a number.
         </li>
       </ul>
 
@@ -107,7 +133,8 @@ export default function SafetyPage() {
         </li>
         <li>
           <strong>Liveness.</strong> Nothing forces a keeper to run. If no keeper acts, the intent never
-          executes. Expired intents keep their funds in escrow until the owner revokes.
+          executes. Expired intents keep their funds in escrow until someone calls{" "}
+          <C>refund_expired_intent_v0</C> (anyone can, including the owner) or the owner revokes.
         </li>
         <li>
           <strong>Program upgrades.</strong> The devnet program is deployed with the upgradeable loader.
@@ -116,38 +143,33 @@ export default function SafetyPage() {
       </ul>
 
       <H2 id="known-limitations">Known limitations</H2>
-      <p>These are not fixed in version 0:</p>
       <ul>
         <li>
           <strong>Unaudited.</strong> The program has not had a professional security audit. It needs one
           before mainnet.
         </li>
         <li>
-          <strong>Fees are read at execute time.</strong> The fees come from the protocol config when the
-          intent executes, not when it was created. The authority can raise them up to the hard caps (1%
-          protocol + 0.5% keeper) for intents that already exist.
-        </li>
-        <li>
-          <strong>One authority key, no rotation.</strong> The authority cannot be changed, and it is a
-          single key. It should be a multisig.
-        </li>
-        <li>
-          <strong>Attester key per cluster.</strong> Signatures bind the program id, not the cluster. Use
-          a separate attester key on each cluster, and never the deploy wallet, or a devnet signature could
-          be valid on mainnet for an intent at the same address.
-        </li>
-        <li>
-          <strong>A keeper can hold back misses.</strong> The reset only happens when a miss is submitted.
-          A keeper that submits only the hits can still add up separate dips within the stale window. The
-          real fix is a signed sequence number from the attester in a future attestation version.
+          <strong>Freeze authority on the escrow mint.</strong> If the escrow mint has a freeze authority,
+          it can freeze the escrow and lock the funds, including the owner&apos;s refund. The program does
+          not reject such mints, because USDC has a freeze authority.
         </li>
         <li>
           <strong>The trigger is not re-checked at execute.</strong> The last confirmation can be up to{" "}
-          <C>max_attestation_age_secs</C> old when the payout runs.
+          <C>max_attestation_age_secs</C> old when the payout runs. The program caps that at 60 s (30 s
+          on devnet).
         </li>
         <li>
-          <strong>Freeze authority on the escrow mint.</strong> If the escrow mint has a freeze authority,
-          it can freeze the escrow and lock the funds, including the owner&apos;s refund.
+          <strong>sol: source time is the fetch time.</strong> CoinGecko&apos;s onchain token endpoint
+          reports no price update time, so for <C>sol:</C> assets the attester sends its own fetch time
+          as <C>source_updated_at</C>. The source age check and the same-update rule only have full
+          effect for <C>cg:</C> assets, whose time comes from CoinGecko&apos;s{" "}
+          <C>last_updated_at</C>.
+        </li>
+        <li>
+          <strong>One attester key.</strong> Every reading is trusted on the strength of a single key.
+          Signatures bind the program id, not the cluster: use a separate attester key per deployment,
+          never the authority or deploy wallet (<C>scripts/devnet-init.ts</C> refuses those), and deploy
+          mainnet under a new program id with a new attester key.
         </li>
       </ul>
 
@@ -160,7 +182,7 @@ export default function SafetyPage() {
         system quantum safe.
       </p>
       <p>
-        The attestation is versioned (<C>MarketAttestationV0</C>), and the program checks it against one
+        The attestation is versioned (<C>MarketAttestationV1</C>), and the program checks it against one
         configured <C>attester</C> key, so the signature scheme can be replaced without changing how
         intents work. The plan for a quantum-safe version is a hash-based signature (one-time Winternitz
         keys under a Merkle root stored in the protocol config), which the program can verify with SHA-256
@@ -176,7 +198,7 @@ export default function SafetyPage() {
           attestation age and the confirmation spacing harder to meet.
         </li>
       </ul>
-      <p>This is not built. Version 0 uses Ed25519 only.</p>
+      <p>This is not built. The program uses Ed25519 only.</p>
     </Page>
   );
 }

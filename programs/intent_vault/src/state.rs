@@ -58,14 +58,43 @@ pub struct IntentV0 {
     pub bump: u8,
     pub escrow_bump: u8,
     /// Canonical asset id (`sol:<base58 mint>` or `cg:<coingecko coin id>`), validated onchain.
-    /// `asset_id_hash == sha256(asset_id)`. Stored last so every fixed-size field above keeps a
-    /// fixed byte offset for `getProgramAccounts` memcmp filters.
+    /// `asset_id_hash == sha256(asset_id)`. Every field above keeps a fixed byte offset for
+    /// `getProgramAccounts` memcmp filters; the fields below follow the variable-length string.
     #[max_len(64)]
     pub asset_id: String,
+    /// Protocol fee (bps) copied from `ProtocolConfigV0` at create; execute charges this rate, so
+    /// a later config change never applies to an existing intent.
+    pub protocol_fee_bps: u16,
+    /// Keeper fee (bps) copied from `ProtocolConfigV0` at create; execute charges this rate.
+    pub keeper_fee_bps: u16,
+    /// Sequence number of the last accepted attestation (0 until the first tick). Every
+    /// attestation must carry a strictly greater sequence; a hit counts toward the current run only
+    /// when its sequence is exactly `last_sequence + 1`.
+    pub last_sequence: u64,
+    /// CoinGecko's own update time (`source_updated_at`) of the last hit that counted toward a
+    /// run (0 until the first). A hit whose source time is not newer is the same underlying
+    /// price and does not add a confirmation.
+    pub last_source_updated_at: i64,
+    /// Zeroed space for future fields. A new field must be carved out of this array (shrinking it
+    /// by the field's size) so the account size and every existing offset stay the same.
+    pub _reserved: [u8; 64],
+}
+
+/// Two-step authority transfer: created by `propose_authority_v0`, consumed by
+/// `accept_authority_v0` (or closed by `cancel_authority_transfer_v0`). PDA `["pending_authority",
+/// protocol_config]`, so at most one transfer is pending at a time.
+#[account]
+#[derive(InitSpace)]
+pub struct PendingAuthorityV0 {
+    pub config: Pubkey,
+    pub new_authority: Pubkey,
+    pub bump: u8,
+    /// Zeroed space for future fields (carve new fields out of it; never grow the account).
+    pub _reserved: [u8; 32],
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug)]
-pub struct MarketAttestationV0 {
+pub struct MarketAttestationV1 {
     /// USD price scaled by 1e8 (e.g. $125.50 = 12_550_000_000).
     pub price_e8: u64,
     /// DEX pool liquidity in USD cents (e.g. $250,000.00 = 25_000_000).
@@ -76,6 +105,12 @@ pub struct MarketAttestationV0 {
     pub security_flags: u8,
     /// Unix timestamp (seconds) when CoinGecko data was observed and signed.
     pub timestamp: i64,
+    /// Attester's per-intent counter: starts at 1 and grows by 1 for every reading the attester
+    /// signs for this intent, hit or miss. A gap tells the program a signed reading was withheld.
+    pub sequence: u64,
+    /// Unix seconds when CoinGecko last updated the attested price (its `last_updated_at`, or the
+    /// attester's fetch time when the endpoint has none). Must be <= `timestamp`.
+    pub source_updated_at: i64,
 }
 
 #[macro_export]
@@ -111,9 +146,11 @@ pub enum TickMissReasonV0 {
     MintAuthorityActive,
     FreezeAuthorityActive,
     TriggerConditionNotMet,
+    /// CoinGecko's own update time is more than `MAX_SOURCE_AGE_SECS` old.
+    SourceStale,
 }
 
-/// Emitted by `record_tick_v0` when a validly signed attestation misses the trigger or fails a
+/// Emitted by `record_tick_v1` when a validly signed attestation misses the trigger or fails a
 /// guard. The intent's `confirmations` is reset to 0.
 #[event]
 pub struct IntentTickMissedV0 {
@@ -124,9 +161,11 @@ pub struct IntentTickMissedV0 {
     pub reason: TickMissReasonV0,
     /// `confirmations` before this tick reset it to 0.
     pub previous_confirmations: u8,
+    pub sequence: u64,
+    pub source_updated_at: i64,
 }
 
-/// Emitted by `record_tick_v0` after a confirmation is recorded.
+/// Emitted by `record_tick_v1` after a confirmation is recorded.
 #[event]
 pub struct IntentTickRecordedV0 {
     pub intent: Pubkey,
@@ -135,6 +174,11 @@ pub struct IntentTickRecordedV0 {
     pub attestation_ts: i64,
     pub confirmations: u8,
     pub required_confirmations: u8,
+    pub sequence: u64,
+    pub source_updated_at: i64,
+    /// True when the hit carried the same CoinGecko update as the last counted hit, so
+    /// `confirmations` did not change.
+    pub same_source: bool,
 }
 
 /// Emitted by `execute_intent_v0` after settlement.
@@ -150,10 +194,27 @@ pub struct IntentExecutedV0 {
     pub refund_amount: u64,
 }
 
+/// Emitted by `refund_expired_intent_v0` (permissionless refund after expiry).
+#[event]
+pub struct IntentExpiredRefundedV0 {
+    pub intent: Pubkey,
+    pub asset_id: String,
+    pub caller: Pubkey,
+    pub refund_amount: u64,
+}
+
 /// Emitted by `revoke_intent_v0`.
 #[event]
 pub struct IntentRevokedV0 {
     pub intent: Pubkey,
     pub asset_id: String,
     pub refund_amount: u64,
+}
+
+/// Emitted by `accept_authority_v0` when `protocol_config.authority` changes.
+#[event]
+pub struct ProtocolAuthorityTransferredV0 {
+    pub protocol_config: Pubkey,
+    pub previous_authority: Pubkey,
+    pub new_authority: Pubkey,
 }

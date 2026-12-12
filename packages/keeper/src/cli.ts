@@ -6,6 +6,7 @@ import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import {
   CoinGeckoAttesterClient,
   loadCoinGeckoConfigFromEnv,
+  loadSequenceStoreFromEnv,
 } from "@basement-protocol/attester";
 import type { IntentVault } from "../../../target/types/intent_vault";
 import { evaluateAndStepIntent, KeeperContext, scanAndStepArmedIntents } from "./index";
@@ -50,6 +51,7 @@ async function main() {
     program,
     coingecko: new CoinGeckoAttesterClient(loadCoinGeckoConfigFromEnv()),
     attesterKeypair,
+    sequenceStore: loadSequenceStoreFromEnv(),
     keeperKeypair,
   };
 

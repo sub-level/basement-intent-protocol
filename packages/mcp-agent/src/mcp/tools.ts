@@ -199,6 +199,8 @@ export async function coingeckoQuoteTool(deps: ToolDeps, input: CoingeckoQuoteIn
     price_e8: snapshot.priceE8.toString(),
     volume_24h_usd: snapshot.volume24hUsd,
     observed_at: snapshot.observedAtSecs,
+    source_updated_at: snapshot.sourceUpdatedAtSecs,
+    source_updated_at_is_fetch_time: snapshot.sourceUpdatedAtIsFetchTime,
     attribution: COINGECKO_ATTRIBUTION,
   };
   let summary = `${snapshot.symbol} (${snapshot.assetId}) is $${snapshot.priceUsd} on CoinGecko.`;
@@ -485,7 +487,7 @@ export async function prepareCreateIntentTool(deps: ToolDeps, input: CreateInten
     `and arms intent ${intent.toBase58()} (intent_id ${intentId}). ` +
     `When CoinGecko reports ${v.asset.assetId} ${conditionText} $${formatScaled(v.targetPriceE8, 8)} for ${v.requiredConfirmations} confirmation(s) at least ${v.confirmationCooldownSecs}s apart, ` +
     `before ${isoFromUnix(v.expiresAt)}, a keeper may settle between ${formatScaled(minSpendAmount, d)} and ${formatScaled(maxSpendAmount, d)} tokens to ${v.destinationOwner.toBase58()}'s token account, ` +
-    `minus the protocol fee (${config.protocolFeeBps} bps) and keeper fee (${config.keeperFeeBps} bps), and refund the rest to the owner. ${guardsText} ` +
+    `minus the protocol fee (${config.protocolFeeBps} bps) and keeper fee (${config.keeperFeeBps} bps), both fixed on the intent at creation, and refund the rest to the owner. ${guardsText} ` +
     "The owner can revoke while it is armed with prepare_revoke_intent.";
 
   return {
@@ -557,6 +559,10 @@ export function formatIntent(address: PublicKey, intent: IntentV0Account, progra
     confirmations: intent.confirmations,
     last_attestation_ts: intent.lastAttestationTs.toString(),
     last_attested_price_e8: intent.lastAttestedPriceE8.toString(),
+    last_sequence: intent.lastSequence.toString(),
+    last_source_updated_at: intent.lastSourceUpdatedAt.toString(),
+    protocol_fee_bps: intent.protocolFeeBps,
+    keeper_fee_bps: intent.keeperFeeBps,
     expires_at: expiresAt.toString(),
     expires_at_iso: isoFromUnix(expiresAt),
     status: variantName(intent.status),

@@ -45,16 +45,50 @@ export default function DevnetPage() {
         </p>
         <p>
           That devnet build predates the upgrade-authority check on <C>initialize_protocol_v0</C>, the
-          miss reset in <C>record_tick_v0</C>, the Token-2022 extension checks, and the cooldown bounds.
-          They apply on devnet only after the program is redeployed.
+          miss reset, the Token-2022 extension checks, the cooldown bounds, attestation V1 (
+          <C>record_tick_v1</C> with sequence and source time), fees fixed at create, the 60 s age cap,
+          the expired refund, and the two-step authority transfer. They apply on devnet only after the
+          program is redeployed.
         </p>
       </Callout>
 
+      <H2 id="upgrade">Upgrading the devnet program</H2>
+      <ul>
+        <li>
+          <strong>Existing intents stop decoding.</strong> <C>IntentV0</C> grew from 286 to 370 bytes
+          (fee rates, <C>last_sequence</C>, <C>last_source_updated_at</C>, and 64 reserved bytes). Intent
+          accounts created by the old build are the old size and will not deserialize after the upgrade,
+          so they can no longer be ticked, executed, revoked, or refunded through the program. Revoke
+          every live devnet intent before upgrading. There is no migration instruction.
+        </li>
+        <li>
+          <strong>The config stays valid.</strong> <C>ProtocolConfigV0</C> keeps its layout, and its
+          stored <C>max_attestation_age_secs</C> of 30 is inside the new 1 to 60 s range.
+        </li>
+        <li>
+          <strong>Old keepers fail loudly.</strong> <C>record_tick_v0</C> no longer exists, so a keeper
+          or attester still on the V0 format gets an unknown-instruction error.
+        </li>
+        <li>
+          <strong>Dedicated attester key.</strong> <C>ATTESTER_KEYPAIR_PATH</C> should point at a
+          keypair used only for attesting (the <C>.env.example</C> default is{" "}
+          <C>~/.config/basement/attester-devnet.json</C>). <C>scripts/devnet-init.ts</C> refuses an
+          attester equal to the authority or the upgrade authority. Its sequence counters live in{" "}
+          <C>ATTESTER_SEQUENCE_STORE</C> (default <C>.attester-sequences.json</C>); keep that file with
+          the key.
+        </li>
+        <li>
+          <strong>Mainnet is a separate deployment.</strong> Signatures bind the program id, so mainnet
+          must use a new program id and a new attester key, with the authority moved to a multisig (for
+          example Squads) through <C>propose_authority_v0</C> and <C>accept_authority_v0</C>.
+        </li>
+      </ul>
+
       <H2 id="tests">Tests</H2>
       <p>
-        The repo has Rust unit tests for asset id validation and confirmation counting, and a localnet
-        suite in <C>tests/intent_vault.ts</C> (10 cases) and <C>tests/security.ts</C> (10 cases). See
-        the{" "}
+        The repo has Rust unit tests (asset id validation, confirmation counting, the V1 message
+        layout) and a localnet suite in <C>tests/attester_sequence_store.ts</C>,{" "}
+        <C>tests/intent_vault.ts</C>, and <C>tests/security.ts</C>. See the{" "}
         <a href="/developers">quickstart</a> to run them.
       </p>
     </Page>

@@ -17,7 +17,7 @@ const ATTACK_CASES: AttackCase[] = [
     label: "CoinGecko Returns $0",
     scenario: "Oracle feed glitches and submits price_e8 = 0 to trigger a dip buy.",
     errorCode: "IntentError::ZeroPrice",
-    enforcedIn: "record_tick_v0.rs — require_gt!(attestation.price_e8, 0)",
+    enforcedIn: "record_tick_v1.rs — require_gt!(attestation.price_e8, 0)",
   },
   {
     id: "thin-pool",
@@ -25,7 +25,7 @@ const ATTACK_CASES: AttackCase[] = [
     scenario: "Prompt-injected agent tries to execute on a token with $10k pool depth (< $250k min).",
     errorCode: "IntentError::InsufficientConfirmations",
     enforcedIn:
-      "record_tick_v0.rs — pool_liquidity_usd_e2 < min_pool_liquidity_usd_e2 is a miss (IntentTickMissedV0, confirmations reset to 0), so execute_intent_v0 fails",
+      "record_tick_v1.rs — pool_liquidity_usd_e2 < min_pool_liquidity_usd_e2 is a miss (IntentTickMissedV0, confirmations reset to 0), so execute_intent_v0 fails",
   },
   {
     id: "mint-auth",
@@ -33,14 +33,14 @@ const ATTACK_CASES: AttackCase[] = [
     scenario: "Agent attempts to buy a Solana memecoin whose deployer can still mint infinite supply.",
     errorCode: "IntentError::InsufficientConfirmations",
     enforcedIn:
-      "record_tick_v0.rs — FLAG_MINT_AUTHORITY_ACTIVE is a miss (IntentTickMissedV0, confirmations reset to 0), so execute_intent_v0 fails",
+      "record_tick_v1.rs — FLAG_MINT_AUTHORITY_ACTIVE is a miss (IntentTickMissedV0, confirmations reset to 0), so execute_intent_v0 fails",
   },
   {
     id: "stale",
     label: "Stale Proof (60s Old)",
     scenario: "Keeper tries to replay an old CoinGecko attestation past the 30s freshness window.",
     errorCode: "IntentError::StaleAttestation",
-    enforcedIn: "record_tick_v0.rs — age_secs <= max_attestation_age_secs",
+    enforcedIn: "record_tick_v1.rs — age_secs <= max_attestation_age_secs",
   },
   {
     id: "single-tick",

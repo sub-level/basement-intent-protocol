@@ -10,3 +10,6 @@ dist/
 *.log
 .DS_Store
 *.tsbuildinfo
+
+# Attester per-intent sequence counters (ATTESTER_SEQUENCE_STORE)
+.attester-sequences.json

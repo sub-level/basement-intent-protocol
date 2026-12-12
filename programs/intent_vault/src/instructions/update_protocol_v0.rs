@@ -24,7 +24,7 @@ pub struct UpdateProtocolV0<'info> {
         mut,
         seeds = [PROTOCOL_CONFIG_SEED],
         bump = protocol_config.bump,
-        has_one = authority,
+        has_one = authority @ IntentError::UnauthorizedAuthority,
     )]
     pub protocol_config: Account<'info, ProtocolConfigV0>,
 }

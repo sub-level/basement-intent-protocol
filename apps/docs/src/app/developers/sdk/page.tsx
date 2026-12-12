@@ -84,10 +84,11 @@ const tx = new Transaction().add(instruction);
         wrap
         rows={[
           [<C key="n">INTENT_VAULT_PROGRAM_ID</C>, "The program id as a PublicKey"],
-          [<C key="n">PROTOCOL_CONFIG_SEED, INTENT_SEED, ESCROW_SEED</C>, "Seed buffers"],
+          [<C key="n">PROTOCOL_CONFIG_SEED, INTENT_SEED, ESCROW_SEED, PENDING_AUTHORITY_SEED</C>, "Seed buffers"],
           [<C key="n">deriveProtocolConfigPda(programId?)</C>, "Returns [pda, bump]"],
           [<C key="n">deriveIntentPda(owner, intentId, programId?)</C>, "Returns [pda, bump]; intentId is BN or bigint"],
           [<C key="n">deriveEscrowPda(intent, programId?)</C>, "Returns [pda, bump]"],
+          [<C key="n">derivePendingAuthorityPda(programId?)</C>, "PendingAuthorityV0 PDA [\"pending_authority\", protocol_config]; returns [pda, bump]"],
         ]}
       />
       <h3>create_intent_v0 (src/createIntent.ts)</h3>
@@ -103,7 +104,7 @@ const tx = new Transaction().add(instruction);
           [<C key="n">TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID</C>, "Program ids"],
           [<C key="n">CREATE_INTENT_V0_DISCRIMINATOR</C>, "[129,222,205,78,5,137,29,52]"],
           [<C key="n">INTENT_V0_DISCRIMINATOR</C>, "[156,139,33,200,52,214,103,240]"],
-          [<C key="n">INTENT_V0_STATUS_OFFSET</C>, "215"],
+          [<C key="n">INTENT_V0_STATUS_OFFSET</C>, "215 (fixed: every field up to asset_id at 218 has a fixed offset; the fee, sequence, and source fields after asset_id do not)"],
           [<C key="n">INTENT_STATUS_ARMED, INTENT_STATUS_EXECUTED, INTENT_STATUS_REVOKED</C>, "0, 1, 2"],
         ]}
       />
@@ -113,19 +114,27 @@ const tx = new Transaction().add(instruction);
         wrap
         rows={[
           [<C key="n">hashAssetId(assetId)</C>, "sha256 of the UTF-8 id; equals IntentV0.asset_id_hash"],
-          [<C key="n">serializeAttestationMessage(programId, intent, assetIdHash, attestation)</C>, "The 141 byte message"],
+          [<C key="n">serializeAttestationMessage(programId, intent, assetIdHash, attestation)</C>, "The 157 byte V1 message"],
           [<C key="n">buildEd25519AttestationIx(attester, programId, intent, assetIdHash, attestation)</C>, "Signed Ed25519 precompile instruction"],
-          [<C key="n">MarketAttestationInput</C>, "{ priceE8, poolLiquidityUsdE2, top10HolderBps, securityFlags, timestamp }"],
-          [<C key="n">ATTESTATION_DOMAIN</C>, "Buffer of \"BASEMENT_INTENT_V0\""],
+          [<C key="n">buildRecordTickV1Instruction(keeper, intent, attestation, programId?)</C>, "record_tick_v1 without Anchor or the IDL; send it right after the Ed25519 instruction"],
+          [<C key="n">encodeRecordTickV1Data(attestation)</C>, "Discriminator plus Borsh encoded MarketAttestationV1"],
+          [
+            <C key="n">MarketAttestationInput</C>,
+            "{ priceE8, poolLiquidityUsdE2, top10HolderBps, securityFlags, timestamp, sequence, sourceUpdatedAt }",
+          ],
+          [<C key="n">ATTESTATION_DOMAIN</C>, "Buffer of \"BASEMENT_INTENT_V1\""],
+          [<C key="n">ATTESTATION_MESSAGE_LEN</C>, "157"],
+          [<C key="n">MAX_SOURCE_AGE_SECS</C>, "900"],
+          [<C key="n">RECORD_TICK_V1_DISCRIMINATOR</C>, "[229,123,90,213,83,60,241,128]"],
           [<C key="n">FLAG_MINT_AUTHORITY_ACTIVE, FLAG_FREEZE_AUTHORITY_ACTIVE</C>, "0b01, 0b10"],
         ]}
       />
 
       <H2 id="other">Other instructions</H2>
       <p>
-        The SDK has builders only for <C>create_intent_v0</C> and the Ed25519 check. For{" "}
-        <C>record_tick_v0</C>, <C>execute_intent_v0</C>, <C>revoke_intent_v0</C>, and the protocol
-        instructions, use an Anchor <C>Program</C> with the generated IDL, as the keeper and{" "}
+        The SDK has builders only for <C>create_intent_v0</C>, <C>record_tick_v1</C>, and the Ed25519
+        check. For <C>execute_intent_v0</C>, <C>revoke_intent_v0</C>,{" "}
+        <C>refund_expired_intent_v0</C>, and the protocol and authority instructions, use an Anchor <C>Program</C> with the generated IDL, as the keeper and{" "}
         <C>scripts/devnet-init.ts</C> do:
       </p>
       <Code

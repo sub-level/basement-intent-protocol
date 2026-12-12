@@ -17,7 +17,7 @@ export default function ProgramPage() {
         rows={[
           ["Program id", <C key="v">{PROGRAM_ID}</C>],
           ["Source", <C key="v">declare_id!</C>],
-          ["Clusters", "localnet and devnet in Anchor.toml, same id"],
+          ["Clusters", "localnet and devnet in Anchor.toml, same id. Mainnet must use a new program id (and a new attester key): the program id is in every signed message, so that binds signatures to one deployment"],
           ["SDK constant", <C key="v">INTENT_VAULT_PROGRAM_ID</C>],
         ]}
       />
@@ -33,6 +33,11 @@ export default function ProgramPage() {
             <C key="h">deriveIntentPda</C>,
           ],
           [<C key="a">escrow token account</C>, <C key="s">[&quot;escrow&quot;, intent]</C>, <C key="h">deriveEscrowPda</C>],
+          [
+            <C key="a">PendingAuthorityV0</C>,
+            <C key="s">[&quot;pending_authority&quot;, protocol_config]</C>,
+            <C key="h">derivePendingAuthorityPda</C>,
+          ],
         ]}
       />
       <p>
@@ -47,12 +52,14 @@ export default function ProgramPage() {
       <Table
         head={["Constant", "Value", "Meaning"]}
         rows={[
-          [<C key="c">ATTESTATION_DOMAIN</C>, <C key="v">b&quot;BASEMENT_INTENT_V0&quot;</C>, "18 byte prefix of every signed message"],
-          [<C key="c">ATTESTATION_MESSAGE_LEN</C>, "141", "Signed message length in bytes"],
+          [<C key="c">ATTESTATION_DOMAIN</C>, <C key="v">b&quot;BASEMENT_INTENT_V1&quot;</C>, "18 byte prefix of every signed message"],
+          [<C key="c">ATTESTATION_MESSAGE_LEN</C>, "157", "Signed message length in bytes"],
+          [<C key="c">MAX_SOURCE_AGE_SECS</C>, "900", "Max age of CoinGecko's source_updated_at before a reading is a SourceStale miss"],
+          [<C key="c">PENDING_AUTHORITY_SEED</C>, <C key="v">b&quot;pending_authority&quot;</C>, "Seed of PendingAuthorityV0"],
           [<C key="c">BPS_DENOMINATOR</C>, "10000", "100.00%"],
           [<C key="c">MAX_PROTOCOL_FEE_BPS</C>, "100", "Protocol fee cap, 1.00%"],
           [<C key="c">MAX_KEEPER_FEE_BPS</C>, "50", "Keeper fee cap, 0.50%"],
-          [<C key="c">MAX_ATTESTATION_AGE_LIMIT_SECS</C>, "300", "Upper bound for max_attestation_age_secs"],
+          [<C key="c">MAX_ATTESTATION_AGE_LIMIT_SECS</C>, "60", "Upper bound for max_attestation_age_secs; bounds how old the last confirmation can be at execute"],
           [<C key="c">MAX_FUTURE_SKEW_SECS</C>, "15", "How far ahead of the cluster clock a reading may be"],
           [<C key="c">MIN_CONFIRMATIONS</C>, "1", "Lowest required_confirmations"],
           [<C key="c">MAX_CONFIRMATIONS</C>, "5", "Highest required_confirmations"],
@@ -71,7 +78,7 @@ export default function ProgramPage() {
       />
       <p>
         The maximum attestation age itself is not a constant. It is <C>max_attestation_age_secs</C> in{" "}
-        <C>ProtocolConfigV0</C>, set by the authority to 1 to 300 s. Devnet uses 30 s. The confirmation
+        <C>ProtocolConfigV0</C>, set by the authority to 1 to 60 s. Devnet uses 30 s. The confirmation
         cooldown is <C>confirmation_cooldown_secs</C>, set per intent.
       </p>
 
@@ -99,16 +106,19 @@ export default function ProgramPage() {
           ],
           [
             <C key="e">IntentTickRecordedV0</C>,
-            <C key="i">record_tick_v0</C>,
-            <C key="f">intent, asset_id, price_e8, attestation_ts, confirmations, required_confirmations</C>,
+            <C key="i">record_tick_v1</C>,
+            <C key="f">
+              intent, asset_id, price_e8, attestation_ts, confirmations, required_confirmations, sequence,
+              source_updated_at, same_source (true when the hit did not change confirmations)
+            </C>,
           ],
           [
             <C key="e">IntentTickMissedV0</C>,
-            <C key="i">record_tick_v0</C>,
+            <C key="i">record_tick_v1</C>,
             <C key="f">
               intent, asset_id, price_e8, attestation_ts, reason (TickMissReasonV0: InsufficientPoolLiquidity,
-              HolderConcentrationTooHigh, MintAuthorityActive, FreezeAuthorityActive, TriggerConditionNotMet),
-              previous_confirmations
+              HolderConcentrationTooHigh, MintAuthorityActive, FreezeAuthorityActive, TriggerConditionNotMet,
+              SourceStale), previous_confirmations, sequence, source_updated_at
             </C>,
           ],
           [
@@ -117,6 +127,16 @@ export default function ProgramPage() {
             <C key="f">intent, asset_id, keeper, spend_amount, net_destination_amount, protocol_fee, keeper_fee, refund_amount</C>,
           ],
           [<C key="e">IntentRevokedV0</C>, <C key="i">revoke_intent_v0</C>, <C key="f">intent, asset_id, refund_amount</C>],
+          [
+            <C key="e">IntentExpiredRefundedV0</C>,
+            <C key="i">refund_expired_intent_v0</C>,
+            <C key="f">intent, asset_id, caller, refund_amount</C>,
+          ],
+          [
+            <C key="e">ProtocolAuthorityTransferredV0</C>,
+            <C key="i">accept_authority_v0</C>,
+            <C key="f">protocol_config, previous_authority, new_authority</C>,
+          ],
         ]}
       />
     </Page>

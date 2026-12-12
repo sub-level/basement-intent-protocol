@@ -23,6 +23,7 @@ import { IntentVault } from "../target/types/intent_vault";
 import {
   buildCreateIntentV0Instruction,
   buildEd25519AttestationIx,
+  buildRecordTickV1Instruction,
   COIN_ASSET_NEUTRAL_GUARDS,
   deriveEscrowPda,
   deriveIntentPda,
@@ -90,9 +91,10 @@ async function eventsOf(
  * + 1 reject_mint_authority + 1 reject_freeze_authority + 8 min_spend_amount + 8 max_spend_amount
  * + 1 required_confirmations + 8 confirmation_cooldown_secs + 1 confirmations
  * + 8 last_attestation_ts + 8 last_attested_price_e8 + 8 expires_at + 1 status + 1 bump
- * + 1 escrow_bump + (4 + 64) asset_id = 286 bytes.
+ * + 1 escrow_bump + (4 + 64) asset_id + 2 protocol_fee_bps + 2 keeper_fee_bps + 8 last_sequence
+ * + 8 last_source_updated_at + 64 _reserved = 370 bytes.
  */
-const INTENT_V0_ACCOUNT_SIZE = 286;
+const INTENT_V0_ACCOUNT_SIZE = 370;
 /** SPL Token account size (base layout, no extensions). */
 const SPL_TOKEN_ACCOUNT_SIZE = 165;
 
@@ -135,7 +137,8 @@ async function sendWithEd25519(
   signers: Keypair[]
 ): Promise<string> {
   const tx = new Transaction().add(ed25519Ix, recordTickIx);
-  return provider.sendAndConfirm(tx, signers);
+  // "confirmed", so a following transaction simulated at "confirmed" sees the tick.
+  return provider.sendAndConfirm(tx, signers, { commitment: "confirmed" });
 }
 
 describe("intent_vault — market-gated onchain intents", () => {
@@ -311,6 +314,26 @@ describe("intent_vault — market-gated onchain intents", () => {
     expect(await provider.connection.getAccountInfo(protocolConfigPda)).to.equal(null);
   });
 
+  it("bounds max_attestation_age_secs to 1..=60 at initialize (InvalidAttestationAge)", async () => {
+    for (const maxAge of [0, 61, 300]) {
+      await expectAnchorError(
+        program.methods
+          .initializeProtocolV0({
+            treasuryTokenOwner: treasuryOwner.publicKey,
+            attester: attester.publicKey,
+            protocolFeeBps: PROTOCOL_FEE_BPS,
+            keeperFeeBps: KEEPER_FEE_BPS,
+            maxAttestationAgeSecs: new BN(maxAge),
+          })
+          .accounts({ authority: authority.publicKey, programData })
+          .rpc(),
+        "InvalidAttestationAge"
+      );
+    }
+    // Nothing was created: the next test initializes with 30 s.
+    expect(await provider.connection.getAccountInfo(protocolConfigPda)).to.equal(null);
+  });
+
   it("initializes protocol config with exact parameters", async () => {
     await program.methods
       .initializeProtocolV0({
@@ -428,6 +451,12 @@ describe("intent_vault — market-gated onchain intents", () => {
     expect(intent.lastAttestedPriceE8.toString()).to.equal("0");
     expect(intent.expiresAt.toString()).to.equal(expiresAt.toString());
     expect(intent.status).to.deep.equal({ armed: {} });
+    // Fees fixed from the config at create; sequence and source time start at 0.
+    expect(intent.protocolFeeBps).to.equal(PROTOCOL_FEE_BPS);
+    expect(intent.keeperFeeBps).to.equal(KEEPER_FEE_BPS);
+    expect(intent.lastSequence.toString()).to.equal("0");
+    expect(intent.lastSourceUpdatedAt.toString()).to.equal("0");
+    expect(intent.reserved).to.deep.equal(new Array(64).fill(0));
 
     const escrowAccount = await getAccount(provider.connection, escrow1Pda);
     expect(escrowAccount.amount.toString()).to.equal("100000000");
@@ -453,12 +482,14 @@ describe("intent_vault — market-gated onchain intents", () => {
       top10HolderBps: 2500,
       securityFlags: 0,
       timestamp: new BN(now),
+      sequence: new BN(1),
+      sourceUpdatedAt: new BN(now),
     };
 
     // 1. Missing Ed25519 instruction
     await expectAnchorError(
       program.methods
-        .recordTickV0(validAttestation)
+        .recordTickV1(validAttestation)
         .accounts({
           keeper: keeper.publicKey,
           intent: intent1Pda,
@@ -478,7 +509,7 @@ describe("intent_vault — market-gated onchain intents", () => {
       validAttestation
     );
     const tickIx = await program.methods
-      .recordTickV0(validAttestation)
+      .recordTickV1(validAttestation)
       .accounts({
         keeper: keeper.publicKey,
         intent: intent1Pda,
@@ -500,7 +531,7 @@ describe("intent_vault — market-gated onchain intents", () => {
       validAttestation
     );
     const tamperedTickIx = await program.methods
-      .recordTickV0({
+      .recordTickV1({
         ...validAttestation,
         priceE8: new BN("11400000000"),
       })
@@ -525,13 +556,15 @@ describe("intent_vault — market-gated onchain intents", () => {
       top10HolderBps: 2500,
       securityFlags: 0,
       timestamp: new BN(now),
+      sequence: new BN(1),
+      sourceUpdatedAt: new BN(now),
     };
     const tickTx = async (att: MarketAttestationInput): Promise<string> =>
       sendWithEd25519(
         provider,
         buildEd25519AttestationIx(attester, program.programId, intent1Pda, assetIdHash, att),
         await program.methods
-          .recordTickV0(att)
+          .recordTickV1(att)
           .accounts({
             keeper: keeper.publicKey,
             intent: intent1Pda,
@@ -566,12 +599,17 @@ describe("intent_vault — market-gated onchain intents", () => {
         ...base,
         ...misses[i].att,
         timestamp: new BN(now + i), // each strictly newer than the previous miss
+        sequence: new BN(i + 1), // the attester's counter for this intent: 1, 2, ...
+        sourceUpdatedAt: new BN(now + i),
       };
       const sig = await tickTx(att);
       intent = await program.account.intentV0.fetch(intent1Pda);
       expect(intent.confirmations).to.equal(0);
       expect(intent.lastAttestationTs.toString()).to.equal(att.timestamp.toString());
       expect(intent.lastAttestedPriceE8.toString()).to.equal(att.priceE8.toString());
+      expect(intent.lastSequence.toString()).to.equal(String(i + 1));
+      // Misses never move the counted-hit source time.
+      expect(intent.lastSourceUpdatedAt.toString()).to.equal("0");
 
       const events = await eventsOf(provider, program, sig);
       expect(events.length).to.equal(1);
@@ -582,42 +620,86 @@ describe("intent_vault — market-gated onchain intents", () => {
       expect(events[0].data.attestationTs.toString()).to.equal(att.timestamp.toString());
       expect(events[0].data.reason).to.deep.equal({ [misses[i].reason]: {} });
       expect(events[0].data.previousConfirmations).to.equal(0);
+      expect(events[0].data.sequence.toString()).to.equal(String(i + 1));
+      expect(events[0].data.sourceUpdatedAt.toString()).to.equal(att.sourceUpdatedAt.toString());
     }
 
     // The miss advanced the replay floor: re-submitting the last miss is a replay.
     await expectAnchorError(
-      tickTx({ ...base, ...misses[4].att, timestamp: new BN(now + 4) }),
+      tickTx({ ...base, ...misses[4].att, timestamp: new BN(now + 4), sequence: new BN(5), sourceUpdatedAt: new BN(now + 4) }),
       "ReplayAttestation"
     );
+    // A newer timestamp with an already-used sequence is rejected: each signed reading counts once.
+    for (const usedSequence of [5, 1]) {
+      await expectAnchorError(
+        tickTx({ ...base, timestamp: new BN(now + 5), sequence: new BN(usedSequence), sourceUpdatedAt: new BN(now + 5) }),
+        "StaleSequence"
+      );
+    }
+    // CoinGecko's update time cannot be after the attester's observation.
+    await expectAnchorError(
+      tickTx({ ...base, timestamp: new BN(now + 5), sequence: new BN(6), sourceUpdatedAt: new BN(now + 6) }),
+      "InvalidSourceTimestamp"
+    );
+    intent = await program.account.intentV0.fetch(intent1Pda);
+    expect(intent.lastSequence.toString()).to.equal("5");
+    expect(intent.lastAttestationTs.toString()).to.equal((now + 4).toString());
+
+    // A fresh signature over a price CoinGecko last updated more than 900 s ago is a miss.
+    const staleSource: MarketAttestationInput = {
+      ...base,
+      timestamp: new BN(now + 5),
+      sequence: new BN(6),
+      sourceUpdatedAt: new BN(now - 1000),
+    };
+    const staleSig = await tickTx(staleSource);
+    intent = await program.account.intentV0.fetch(intent1Pda);
+    expect(intent.confirmations).to.equal(0);
+    expect(intent.lastSequence.toString()).to.equal("6");
+    expect(intent.lastAttestationTs.toString()).to.equal((now + 5).toString());
+    const staleEvents = await eventsOf(provider, program, staleSig);
+    expect(staleEvents[0].name).to.equal("intentTickMissedV0");
+    expect(staleEvents[0].data.reason).to.deep.equal({ sourceStale: {} });
   });
 
   it("requires 2 spaced confirmations, blocks replay & overspend, then settles exact fees + refund", async () => {
     const t1 = await freshTsAfterLast(intent1Pda);
+    // Sequences 1-6 were used by the misses above.
     const tick1: MarketAttestationInput = {
       priceE8: new BN("11800000000"), // $118.00
       poolLiquidityUsdE2: new BN(50_000_000),
       top10HolderBps: 2000,
       securityFlags: 0,
       timestamp: new BN(t1),
+      sequence: new BN(7),
+      sourceUpdatedAt: new BN(t1),
     };
 
-    // Submit Tick 1
+    // Submit Tick 1 with the SDK's IDL-free builder, which must match the Anchor client exactly.
+    const sdkTickIx = buildRecordTickV1Instruction(keeper.publicKey, intent1Pda, tick1, program.programId);
+    const anchorTickIx = await program.methods
+      .recordTickV1(tick1)
+      .accounts({
+        keeper: keeper.publicKey,
+        intent: intent1Pda,
+        instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+      })
+      .instruction();
+    expect(sdkTickIx.data.toString("hex")).to.equal(anchorTickIx.data.toString("hex"));
+    expect(
+      sdkTickIx.keys.map((k) => [k.pubkey.toBase58(), k.isSigner, k.isWritable])
+    ).to.deep.equal(anchorTickIx.keys.map((k) => [k.pubkey.toBase58(), k.isSigner, k.isWritable]));
     await sendWithEd25519(
       provider,
       buildEd25519AttestationIx(attester, program.programId, intent1Pda, assetIdHash, tick1),
-      await program.methods
-        .recordTickV0(tick1)
-        .accounts({
-          keeper: keeper.publicKey,
-          intent: intent1Pda,
-          instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
-        })
-        .instruction(),
+      sdkTickIx,
       [keeper]
     );
 
     let intent = await program.account.intentV0.fetch(intent1Pda);
     expect(intent.confirmations).to.equal(1);
+    expect(intent.lastSequence.toString()).to.equal("7");
+    expect(intent.lastSourceUpdatedAt.toString()).to.equal(t1.toString());
     expect(intent.lastAttestedPriceE8.toString()).to.equal("11800000000");
 
     // Cannot execute after only 1 tick
@@ -646,7 +728,7 @@ describe("intent_vault — market-gated onchain intents", () => {
         provider,
         buildEd25519AttestationIx(attester, program.programId, intent1Pda, assetIdHash, tick1),
         await program.methods
-          .recordTickV0(tick1)
+          .recordTickV1(tick1)
           .accounts({
             keeper: keeper.publicKey,
             intent: intent1Pda,
@@ -659,7 +741,12 @@ describe("intent_vault — market-gated onchain intents", () => {
     );
 
     // Cooldown not elapsed (only +1s when 10s required)
-    const tickTooSoon: MarketAttestationInput = { ...tick1, timestamp: new BN(t1 + 1) };
+    const tickTooSoon: MarketAttestationInput = {
+      ...tick1,
+      timestamp: new BN(t1 + 1),
+      sequence: new BN(8),
+      sourceUpdatedAt: new BN(t1 + 1),
+    };
     await expectAnchorError(
       sendWithEd25519(
         provider,
@@ -671,7 +758,7 @@ describe("intent_vault — market-gated onchain intents", () => {
           tickTooSoon
         ),
         await program.methods
-          .recordTickV0(tickTooSoon)
+          .recordTickV1(tickTooSoon)
           .accounts({
             keeper: keeper.publicKey,
             intent: intent1Pda,
@@ -688,17 +775,23 @@ describe("intent_vault — market-gated onchain intents", () => {
       await new Promise((r) => setTimeout(r, 500));
     }
     const t2 = await clusterNow();
+    const tick2Ts = Math.max(t2, t1 + 10);
     const tick2: MarketAttestationInput = {
       ...tick1,
       priceE8: new BN("11750000000"), // $117.50
-      timestamp: new BN(Math.max(t2, t1 + 10)),
+      timestamp: new BN(tick2Ts),
+      // The rejected too-soon transaction changed nothing onchain, so 8 is still the next sequence.
+      // (This test signs directly; the attester service never re-signs a number, which is why the
+      // keeper checks the cooldown before asking it to sign.)
+      sequence: new BN(8),
+      sourceUpdatedAt: new BN(tick2Ts),
     };
 
     const tick2Sig = await sendWithEd25519(
       provider,
       buildEd25519AttestationIx(attester, program.programId, intent1Pda, assetIdHash, tick2),
       await program.methods
-        .recordTickV0(tick2)
+        .recordTickV1(tick2)
         .accounts({
           keeper: keeper.publicKey,
           intent: intent1Pda,
@@ -722,6 +815,9 @@ describe("intent_vault — market-gated onchain intents", () => {
     expect(tickEvents[0].data.attestationTs.toString()).to.equal(tick2.timestamp.toString());
     expect(tickEvents[0].data.confirmations).to.equal(2);
     expect(tickEvents[0].data.requiredConfirmations).to.equal(2);
+    expect(tickEvents[0].data.sequence.toString()).to.equal("8");
+    expect(tickEvents[0].data.sourceUpdatedAt.toString()).to.equal(tick2.timestamp.toString());
+    expect(tickEvents[0].data.sameSource).to.equal(false);
 
     // Overspend (> 100 USDC) must fail onchain
     await expectAnchorError(
@@ -906,12 +1002,14 @@ describe("intent_vault — market-gated onchain intents", () => {
       top10HolderBps: 0,
       securityFlags: 0,
       timestamp: new BN(await freshTsAfter(intent3CreatedAt)),
+      sequence: new BN(1),
+      sourceUpdatedAt: new BN(intent3CreatedAt), // CoinGecko's last_updated_at, before the reading
     };
     await sendWithEd25519(
       provider,
       buildEd25519AttestationIx(attester, program.programId, intent3Pda, stockHash, tick),
       await program.methods
-        .recordTickV0(tick)
+        .recordTickV1(tick)
         .accounts({
           keeper: keeper.publicKey,
           intent: intent3Pda,
@@ -1067,12 +1165,14 @@ describe("intent_vault — market-gated onchain intents", () => {
       top10HolderBps: 0,
       securityFlags: 0,
       timestamp: new BN(await freshTsAfter(toExecute.createdAt)),
+      sequence: new BN(1),
+      sourceUpdatedAt: new BN(toExecute.createdAt),
     };
     await sendWithEd25519(
       provider,
       buildEd25519AttestationIx(attester, program.programId, toExecute.intent, assetHash, tick),
       await program.methods
-        .recordTickV0(tick)
+        .recordTickV1(tick)
         .accounts({
           keeper: keeper.publicKey,
           intent: toExecute.intent,
@@ -1081,6 +1181,7 @@ describe("intent_vault — market-gated onchain intents", () => {
         .instruction(),
       [keeper]
     );
+    expect((await program.account.intentV0.fetch(toExecute.intent, "confirmed")).confirmations).to.equal(1);
     let ownerLamportsBefore = await provider.connection.getBalance(rentOwner.publicKey);
     await sendPaidBy(
       provider,

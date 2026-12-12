@@ -5,34 +5,34 @@ export const metadata: Metadata = { title: "Error codes" };
 
 /** Code, name, and when it fires. Codes from target/idl/intent_vault.json; conditions from the handlers. */
 const ERRORS: readonly (readonly [number, string, string])[] = [
-  [6000, "ProtocolPaused", "create_intent_v0, record_tick_v0, or execute_intent_v0 while paused is true"],
+  [6000, "ProtocolPaused", "create_intent_v0, record_tick_v1, or execute_intent_v0 while paused is true (revoke and refund_expired_intent_v0 are never blocked)"],
   [6001, "FeeTooHigh", "initialize or update with protocol_fee_bps above 100 or keeper_fee_bps above 50"],
-  [6002, "InvalidAttestationAge", "initialize or update with max_attestation_age_secs at or below 0, or above 300"],
+  [6002, "InvalidAttestationAge", "initialize or update with max_attestation_age_secs at or below 0, or above 60"],
   [6003, "ZeroTargetPrice", "create with target_price_e8 = 0"],
   [6004, "ZeroSpendAmount", "create with max_spend_amount = 0; execute with spend_amount = 0"],
   [6005, "InvalidRequiredConfirmations", "create with required_confirmations outside 1 to 5"],
   [6006, "InvalidCooldown", "create with a negative confirmation_cooldown_secs"],
   [6007, "InvalidHolderBps", "create with max_top10_holder_bps above 10000"],
   [6008, "InvalidExpiry", "create with expires_at at or before the current cluster time"],
-  [6009, "IntentNotArmed", "record_tick, execute, or revoke on an intent account whose stored status is not Armed. Execute and revoke close the account, so a call on a settled intent fails earlier with Anchor's AccountNotInitialized (3012)"],
+  [6009, "IntentNotArmed", "record_tick, execute, revoke, or refund_expired on an intent account whose stored status is not Armed. Execute, revoke, and the expired refund close the account, so a call on a settled intent fails earlier with Anchor's AccountNotInitialized (3012)"],
   [6010, "IntentExpired", "record_tick or execute once the cluster time reaches expires_at"],
   [6011, "ZeroPrice", "record_tick with price_e8 = 0"],
-  [6012, "StaleAttestation", "record_tick with a reading older than max_attestation_age_secs; execute when the last reading is older than that"],
+  [6012, "StaleAttestation", "record_tick with a timestamp older than max_attestation_age_secs (1 to 60 s); execute when the last recorded reading is older than that"],
   [6013, "FutureAttestation", "record_tick with a timestamp more than 15 s after the cluster time"],
   [6014, "ReplayAttestation", "record_tick with a timestamp at or before last_attestation_ts: the intent's creation time before the first reading, the last reading after that"],
-  [6015, "CooldownNotElapsed", "record_tick with a reading that meets the trigger and every guard, after the first confirmation, less than confirmation_cooldown_secs after the last reading"],
-  [6016, "InsufficientPoolLiquidity", "Not returned. record_tick records this as a miss (IntentTickMissedV0 reason) and resets confirmations to 0"],
+  [6015, "CooldownNotElapsed", "record_tick with a hit that would extend a run (next sequence, newer source) less than confirmation_cooldown_secs after the last reading. A restart (no run, or a sequence gap) and a same-source hit never return it"],
+  [6016, "InsufficientPoolLiquidity", "Not returned. record_tick records this as a miss (TickMissReasonV0 in IntentTickMissedV0) and resets confirmations to 0"],
   [6017, "HolderConcentrationTooHigh", "Not returned. record_tick records this as a miss (IntentTickMissedV0 reason)"],
   [6018, "MintAuthorityActive", "Not returned. record_tick records this as a miss (IntentTickMissedV0 reason)"],
   [6019, "FreezeAuthorityActive", "Not returned. record_tick records this as a miss (IntentTickMissedV0 reason)"],
   [6020, "TriggerConditionNotMet", "Not returned. record_tick records this as a miss (IntentTickMissedV0 reason)"],
   [6021, "InvalidEd25519Instruction", "record_tick when the previous instruction is missing, not the Ed25519 program, has accounts, is not one signature with inline data, or its offsets are out of bounds"],
   [6022, "InvalidAttester", "record_tick when the Ed25519 public key is not protocol_config.attester"],
-  [6023, "AttestationPayloadMismatch", "record_tick when the signed message is not 141 bytes or differs from the message the program rebuilds"],
+  [6023, "AttestationPayloadMismatch", "record_tick when the signed message is not 157 bytes or differs from the message the program rebuilds"],
   [6024, "InsufficientConfirmations", "execute before confirmations reach required_confirmations"],
   [6025, "ExceedsMaxSpend", "execute with spend_amount above max_spend_amount"],
   [6026, "MathOverflow", "Any checked arithmetic or narrowing fails, for example fee math, or a refund when the escrow holds less than spend_amount"],
-  [6027, "InvalidPubkey", "initialize or update with an all-zero treasury_token_owner or attester; create with an all-zero destination_owner"],
+  [6027, "InvalidPubkey", "initialize or update with an all-zero treasury_token_owner or attester; create with an all-zero destination_owner; propose_authority_v0 with an all-zero new_authority"],
   [6028, "InvalidSpendBounds", "create with min_spend_amount = 0 or above max_spend_amount"],
   [6029, "BelowMinSpend", "execute with spend_amount below min_spend_amount"],
   [6030, "EmptyAssetId", "create with an empty asset_id"],
@@ -48,6 +48,11 @@ const ERRORS: readonly (readonly [number, string, string])[] = [
   [6040, "CooldownTooShort", "create with required_confirmations above 1 and confirmation_cooldown_secs below 10"],
   [6041, "CooldownTooLong", "create with confirmation_cooldown_secs above 86400"],
   [6042, "CooldownExceedsExpiry", "create where confirmation_cooldown_secs x (required_confirmations - 1) is not shorter than expires_at minus the current cluster time"],
+  [6043, "StaleSequence", "record_tick with a sequence at or below intent.last_sequence: a replayed reading, or a signed reading submitted after a later one"],
+  [6044, "UnauthorizedAuthority", "update_protocol_v0, propose_authority_v0, or cancel_authority_transfer_v0 signed by a key that is not protocol_config.authority"],
+  [6045, "UnauthorizedPendingAuthority", "accept_authority_v0 signed by a key that is not pending_authority.new_authority"],
+  [6046, "InvalidSourceTimestamp", "record_tick with source_updated_at after timestamp"],
+  [6047, "IntentNotExpired", "refund_expired_intent_v0 before the cluster time reaches expires_at"],
 ];
 
 export default function ErrorsPage() {
@@ -67,8 +72,17 @@ export default function ErrorsPage() {
       <p>
         Each handler returns the first check that fails. In <C>create_intent_v0</C>, the escrow mint
         extension check runs first, and field checks run before asset id validation, so an intent with both a zero target price and a bad asset id fails
-        with <C>ZeroTargetPrice</C>. The order for <C>record_tick_v0</C> is on the{" "}
+        with <C>ZeroTargetPrice</C>. The order for <C>record_tick_v1</C> is on the{" "}
         <a href="/docs/guardrails#tick">guardrails</a> page.
+      </p>
+
+      <H2 id="miss-reasons">Miss reasons</H2>
+      <p>
+        A validly signed, fresh reading that fails a market check is not an error: it is recorded as a
+        miss with a <C>TickMissReasonV0</C> in <C>IntentTickMissedV0</C>, in this order:{" "}
+        <C>SourceStale</C> (CoinGecko&apos;s <C>source_updated_at</C> more than 900 s before the cluster
+        clock), <C>InsufficientPoolLiquidity</C>, <C>HolderConcentrationTooHigh</C>,{" "}
+        <C>MintAuthorityActive</C>, <C>FreezeAuthorityActive</C>, <C>TriggerConditionNotMet</C>.
       </p>
 
       <H2 id="anchor">Anchor errors</H2>

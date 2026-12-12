@@ -224,6 +224,13 @@ pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result
         bump: ctx.bumps.intent,
         escrow_bump: ctx.bumps.escrow_token_account,
         asset_id: args.asset_id.clone(),
+        // Fees are fixed at create: execute charges these rates, never the config's current ones.
+        protocol_fee_bps: ctx.accounts.protocol_config.protocol_fee_bps,
+        keeper_fee_bps: ctx.accounts.protocol_config.keeper_fee_bps,
+        // The attester's per-intent sequence starts at 1, so every first reading is > 0.
+        last_sequence: 0,
+        last_source_updated_at: 0,
+        _reserved: [0u8; 64],
     });
 
     transfer_checked(

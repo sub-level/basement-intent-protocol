@@ -39,7 +39,7 @@ export default function GuardrailsPage() {
 
       <H2 id="tick">When a reading is recorded</H2>
       <p>
-        <C>record_tick_v0</C> runs these checks in this order. They fall into five groups.
+        <C>record_tick_v1</C> runs these checks in this order. They fall into six groups.
       </p>
       <h3>1. Sanity and freshness</h3>
       <Table
@@ -50,7 +50,7 @@ export default function GuardrailsPage() {
           ["Intent has not expired", <C key="e">IntentExpired</C>],
           ["Attested price is above zero", <C key="e">ZeroPrice</C>],
           ["Timestamp is at most 15 s ahead of the cluster clock", <C key="e">FutureAttestation</C>],
-          ["Reading is no older than max_attestation_age_secs", <C key="e">StaleAttestation</C>],
+          ["Reading is no older than max_attestation_age_secs (1 to 60 s; 30 s on devnet)", <C key="e">StaleAttestation</C>],
         ]}
       />
       <h3>2. Replay</h3>
@@ -75,9 +75,21 @@ export default function GuardrailsPage() {
           ],
         ]}
       />
-      <h3>4. Market and token checks: a miss resets the count</h3>
+      <h3>4. Sequence and source time</h3>
+      <Table
+        head={["Check", "Error"]}
+        rows={[
+          ["The attester's sequence is strictly greater than the intent's last_sequence", <C key="e">StaleSequence</C>],
+          ["CoinGecko's source_updated_at is at or before the reading's timestamp", <C key="e">InvalidSourceTimestamp</C>],
+        ]}
+      />
       <p>
-        A reading that passed groups 1 to 3 is genuine and current. If it fails any check below, the
+        The attester numbers every reading it signs for an intent, hit or miss, starting at 1. Each
+        signed reading can therefore be recorded at most once, and never after a later one.
+      </p>
+      <h3>5. Market and token checks: a miss resets the count</h3>
+      <p>
+        A reading that passed groups 1 to 4 is genuine and current. If it fails any check below, the
         transaction still succeeds: <C>confirmations</C> goes back to 0, the reading&apos;s timestamp and
         price are stored (so it cannot be replayed), and the program emits{" "}
         <C>IntentTickMissedV0</C> with the reason. So confirmations only count readings in a row that
@@ -86,6 +98,7 @@ export default function GuardrailsPage() {
       <Table
         head={["Check", "Miss reason"]}
         rows={[
+          ["CoinGecko updated the price no more than 900 s before the cluster clock", <C key="e">SourceStale</C>],
           ["Pool liquidity is at least min_pool_liquidity_usd_e2", <C key="e">InsufficientPoolLiquidity</C>],
           ["Top 10 holder share is at most max_top10_holder_bps", <C key="e">HolderConcentrationTooHigh</C>],
           ["If reject_mint_authority: mint authority flag is off", <C key="e">MintAuthorityActive</C>],
@@ -94,11 +107,31 @@ export default function GuardrailsPage() {
         ]}
       />
       <p>
-        These names are now <C>TickMissReasonV0</C> values in the event. The error codes with the same
-        names stay in the error enum so the numbering does not change, but <C>record_tick_v0</C> no
-        longer returns them.
+        These names are <C>TickMissReasonV0</C> values in the event. The error codes with the same names
+        (except <C>SourceStale</C>, which is only a miss reason) stay in the error enum so the numbering
+        does not change, but <C>record_tick_v1</C> does not return them.
       </p>
-      <h3>5. Cooldown (hits only)</h3>
+      <h3>6. Counting a hit</h3>
+      <ul>
+        <li>
+          <strong>Sequence gap.</strong> A confirmation counts only when its sequence is exactly the last
+          one plus 1. If a run is in progress and the sequence skips a number, a signed reading was not
+          submitted (possibly a miss a keeper withheld), so the count restarts at 1. This holds even when
+          the source time is unchanged (fail closed). A restart is not subject to the cooldown.
+        </li>
+        <li>
+          <strong>Same CoinGecko update.</strong> If the reading&apos;s <C>source_updated_at</C> is not
+          newer than the last counted hit&apos;s, it is the same price seen again: it is recorded (its
+          timestamp and sequence become the new floor) but the count does not change, and the event has{" "}
+          <C>same_source = true</C>.
+        </li>
+        <li>
+          <strong>No run yet</strong> (count 0): the hit becomes confirmation 1, with no cooldown.
+        </li>
+        <li>
+          <strong>Next reading of a run:</strong> the cooldown below applies, then +1.
+        </li>
+      </ul>
       <Table
         head={["Check", "Error"]}
         rows={[
@@ -109,7 +142,7 @@ export default function GuardrailsPage() {
         ]}
       />
       <p>
-        If the gap since the last reading is longer than the larger of 10 times the cooldown or 60
+        If the time since the last reading is longer than the larger of 10 times the cooldown or 60
         seconds, the count restarts: this reading becomes confirmation 1. This stops an old reading from
         pairing with a short glitch days later. A hit adds 1 and the count stops at{" "}
         <C>required_confirmations</C>.
@@ -123,14 +156,15 @@ export default function GuardrailsPage() {
           ["Intent is Armed", <C key="e">IntentNotArmed</C>],
           ["Intent has not expired", <C key="e">IntentExpired</C>],
           ["Confirmations reached required_confirmations", <C key="e">InsufficientConfirmations</C>],
-          ["Last reading is no older than max_attestation_age_secs", <C key="e">StaleAttestation</C>],
+          ["Last reading is no older than max_attestation_age_secs (at most 60 s)", <C key="e">StaleAttestation</C>],
           ["Spend amount is above zero", <C key="e">ZeroSpendAmount</C>],
           ["Spend amount is at least min_spend_amount", <C key="e">BelowMinSpend</C>],
           ["Spend amount is at most max_spend_amount", <C key="e">ExceedsMaxSpend</C>],
         ]}
       />
       <p>
-        Fee math runs in 128 bit integers with checked operations. Any overflow fails with{" "}
+        Fees use the rates stored on the intent at creation. Fee math runs in 128 bit integers with
+        checked operations. Any overflow fails with{" "}
         <C>MathOverflow</C>.
       </p>
 
@@ -138,9 +172,24 @@ export default function GuardrailsPage() {
         <p>
           Execution relies on the readings already recorded. It does not take a new price. The only
           market link at execution is that the last recorded reading is still within the maximum
-          attestation age, so the trigger can be up to that old when the payout happens.
+          attestation age (at most 60 s by the program&apos;s cap, 30 s on devnet), so the trigger can
+          be up to that old when the payout happens.
         </p>
       </Callout>
+
+      <H2 id="expiry">After expiry</H2>
+      <Table
+        head={["Check", "Error"]}
+        rows={[
+          ["refund_expired_intent_v0: the intent is Armed", <C key="e">IntentNotArmed</C>],
+          ["The cluster time is at or after expires_at", <C key="e">IntentNotExpired</C>],
+          ["The refund goes to a token account owned by intent.owner", <C key="e">ConstraintTokenOwner</C>],
+        ]}
+      />
+      <p>
+        Anyone can call it, and it is not blocked by pause. The whole escrow goes back to the owner and
+        both accounts close, with their rent, to the owner.
+      </p>
     </Page>
   );
 }

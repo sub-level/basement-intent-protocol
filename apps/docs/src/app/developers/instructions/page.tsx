@@ -29,7 +29,7 @@ export default function InstructionsPage() {
     <Page
       eyebrow="Developers"
       title="Instructions"
-      lead="The six instructions of intent_vault, with accounts in order and args. Flags: w = writable, s = signer."
+      lead="The ten instructions of intent_vault, with accounts in order and args. Flags: w = writable, s = signer."
     >
       <H2 id="initialize_protocol_v0">initialize_protocol_v0</H2>
       <p>
@@ -59,18 +59,20 @@ export default function InstructionsPage() {
           ["attester", "Pubkey", "Not the all-zero key (InvalidPubkey)"],
           ["protocol_fee_bps", "u16", "At most 100 (FeeTooHigh)"],
           ["keeper_fee_bps", "u16", "At most 50 (FeeTooHigh)"],
-          ["max_attestation_age_secs", "i64", "Above 0 and at most 300 (InvalidAttestationAge)"],
+          ["max_attestation_age_secs", "i64", "Above 0 and at most 60 (InvalidAttestationAge)"],
         ]}
       />
 
       <H2 id="update_protocol_v0">update_protocol_v0</H2>
       <p>
         Changes any subset of config fields. <C>None</C> leaves a field as is. Only the stored authority
-        can sign. Discriminator <C>[212,116,166,79,213,52,32,65]</C>.
+        can sign (else <C>UnauthorizedAuthority</C>). Fee changes apply only to intents created
+        afterwards: each intent keeps the rates copied at create. Discriminator{" "}
+        <C>[212,116,166,79,213,52,32,65]</C>.
       </p>
       <Accounts
         rows={[
-          ["authority", "s", "Must equal protocol_config.authority (has_one)"],
+          ["authority", "s", "Must equal protocol_config.authority (UnauthorizedAuthority)"],
           ["protocol_config", "w", "PDA [\"protocol_config\"]"],
         ]}
       />
@@ -83,11 +85,14 @@ export default function InstructionsPage() {
           ["attester", "Option<Pubkey>", "Not the all-zero key"],
           ["protocol_fee_bps", "Option<u16>", "At most 100"],
           ["keeper_fee_bps", "Option<u16>", "At most 50"],
-          ["max_attestation_age_secs", "Option<i64>", "Above 0 and at most 300"],
+          ["max_attestation_age_secs", "Option<i64>", "Above 0 and at most 60"],
           ["paused", "Option<bool>", "Any"],
         ]}
       />
-      <p>The authority itself cannot be changed by this instruction.</p>
+      <p>
+        The authority itself is changed only by the two-step transfer (
+        <a href="#propose_authority_v0">propose</a>, then <a href="#accept_authority_v0">accept</a>).
+      </p>
 
       <H2 id="create_intent_v0">create_intent_v0</H2>
       <p>
@@ -138,20 +143,25 @@ export default function InstructionsPage() {
       />
       <p>
         The program sets <C>asset_id_hash = sha256(asset_id)</C>, <C>confirmations = 0</C>,{" "}
-        <C>last_attestation_ts</C> to the current cluster time, <C>last_attested_price_e8 = 0</C>, and{" "}
-        <C>status = Armed</C>. Starting <C>last_attestation_ts</C> at creation time means every reading
+        <C>last_attestation_ts</C> to the current cluster time, <C>last_attested_price_e8 = 0</C>,{" "}
+        <C>status = Armed</C>, <C>protocol_fee_bps</C> and <C>keeper_fee_bps</C> copied from the config
+        (fixed for the life of the intent), <C>last_sequence = 0</C>,{" "}
+        <C>last_source_updated_at = 0</C>, and <C>_reserved</C> zeroed. Starting <C>last_attestation_ts</C> at creation time means every reading
         must be newer than the intent, so readings signed for a closed intent at the same address (same
         owner and <C>intent_id</C>) are rejected.
       </p>
 
-      <H2 id="record_tick_v0">record_tick_v0</H2>
+      <H2 id="record_tick_v1">record_tick_v1</H2>
       <p>
         Records one signed market reading. The instruction directly before it in the same transaction
-        must be the Ed25519 signature check over the 141 byte message. A reading that meets the trigger
-        and every market guard adds a confirmation (up to <C>required_confirmations</C>) and emits{" "}
-        <C>IntentTickRecordedV0</C>. A reading that misses resets <C>confirmations</C> to 0, stores its
-        timestamp and price, and emits <C>IntentTickMissedV0</C>. Discriminator{" "}
-        <C>[66,146,176,176,194,212,72,36]</C>.
+        must be the Ed25519 signature check over the 157 byte message. It replaces{" "}
+        <C>record_tick_v0</C>, which no longer exists: an old client gets an unknown-instruction error.
+        A reading that passes the source age check, every market guard, and the trigger is a hit and
+        emits <C>IntentTickRecordedV0</C>; a hit adds a confirmation (up to{" "}
+        <C>required_confirmations</C>) only when its <C>sequence</C> is <C>last_sequence + 1</C> of a run
+        in progress and its <C>source_updated_at</C> is newer than the last counted one. A reading that
+        misses resets <C>confirmations</C> to 0, stores its timestamp, price, and sequence, and emits{" "}
+        <C>IntentTickMissedV0</C>. Discriminator <C>[229,123,90,213,83,60,241,128]</C>.
       </p>
       <Accounts
         rows={[
@@ -162,7 +172,7 @@ export default function InstructionsPage() {
         ]}
       />
       <p>
-        Arg: <C>attestation: MarketAttestationV0</C>
+        Arg: <C>attestation: MarketAttestationV1</C>
       </p>
       <Args
         rows={[
@@ -171,10 +181,14 @@ export default function InstructionsPage() {
           ["top10_holder_bps", "u16", "0 to 10000"],
           ["security_flags", "u8", "Bit 0 mint authority active, bit 1 freeze authority active"],
           ["timestamp", "i64", "Unix seconds when the data was observed and signed; strictly after intent.last_attestation_ts"],
+          ["sequence", "u64", "Attester's per-intent counter; strictly greater than intent.last_sequence (StaleSequence)"],
+          ["source_updated_at", "i64", "CoinGecko's update time for the price; at most timestamp (InvalidSourceTimestamp); older than 900 s is a SourceStale miss"],
         ]}
       />
       <p>
-        See <a href="/docs/guardrails#tick">guardrails</a> for the order of checks.
+        See <a href="/developers/attestation#rules">attestation format</a> and{" "}
+        <a href="/docs/guardrails#tick">guardrails</a> for the order of checks and the hit, gap, and
+        same-source rules.
       </p>
 
       <H2 id="execute_intent_v0">execute_intent_v0</H2>
@@ -203,6 +217,11 @@ export default function InstructionsPage() {
         Args: <C>ExecuteIntentArgsV0</C>
       </p>
       <Args rows={[["spend_amount", "u64", "Above 0, at least min_spend_amount, at most max_spend_amount"]]} />
+      <p>
+        Requires <C>confirmations &gt;= required_confirmations</C> and the last recorded reading no older
+        than <C>max_attestation_age_secs</C> (at most 60 s). Fees use the intent&apos;s own{" "}
+        <C>protocol_fee_bps</C> and <C>keeper_fee_bps</C>, never the config&apos;s current rates.
+      </p>
 
       <H2 id="revoke_intent_v0">revoke_intent_v0</H2>
       <p>
@@ -221,6 +240,86 @@ export default function InstructionsPage() {
         ]}
       />
       <p>No args.</p>
+
+      <H2 id="refund_expired_intent_v0">refund_expired_intent_v0</H2>
+      <p>
+        Permissionless: once the cluster time is at or after <C>expires_at</C> (else{" "}
+        <C>IntentNotExpired</C>), anyone can return an Armed intent&apos;s whole escrow balance to the
+        owner&apos;s token account and close the escrow token account and the intent account to the
+        owner, returning the rent of both. Works while paused, so a pause never traps escrow after
+        expiry. The caller only pays the transaction fee. Emits <C>IntentExpiredRefundedV0</C>.
+        Discriminator <C>[105,14,44,207,130,176,251,161]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["caller", "s", "Any key"],
+          ["owner", "w", "Must equal intent.owner; receives intent and escrow rent"],
+          ["intent", "w", "PDA [\"intent\", intent.owner, intent.intent_id LE]; closed to owner"],
+          ["escrow_mint", "", "Must equal intent.escrow_mint"],
+          ["escrow_token_account", "w", "PDA [\"escrow\", intent], authority = intent"],
+          ["owner_token_account", "w", "mint = escrow_mint, authority = intent.owner (else ConstraintTokenOwner)"],
+          ["token_program", "", "Token or Token-2022 program matching both token accounts"],
+        ]}
+      />
+      <p>No args.</p>
+
+      <H2 id="propose_authority_v0">propose_authority_v0</H2>
+      <p>
+        Step 1 of an authority transfer. The current authority signs and creates{" "}
+        <C>PendingAuthorityV0</C>, paying its rent. One transfer can be pending at a time: while the PDA
+        exists, another proposal fails (the account is already in use), so cancel first to change the
+        proposed key. Discriminator <C>[229,83,16,110,91,160,181,67]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["authority", "w, s", "Must equal protocol_config.authority (UnauthorizedAuthority); pays rent"],
+          ["protocol_config", "", "PDA [\"protocol_config\"]"],
+          ["pending_authority", "w", "init, PDA [\"pending_authority\", protocol_config]"],
+          ["system_program", "", "System program"],
+        ]}
+      />
+      <p>
+        Args: <C>ProposeAuthorityArgsV0</C>
+      </p>
+      <Args rows={[["new_authority", "Pubkey", "Not the all-zero key (InvalidPubkey)"]]} />
+
+      <H2 id="accept_authority_v0">accept_authority_v0</H2>
+      <p>
+        Step 2. The proposed key signs and becomes <C>protocol_config.authority</C>. The{" "}
+        <C>PendingAuthorityV0</C> account is closed to the previous authority, which paid its rent on
+        propose. Emits <C>ProtocolAuthorityTransferredV0</C>. Discriminator{" "}
+        <C>[109,186,93,145,140,108,120,34]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["new_authority", "s", "Must equal pending_authority.new_authority (UnauthorizedPendingAuthority)"],
+          ["previous_authority", "w", "Must equal protocol_config.authority; receives the rent"],
+          ["protocol_config", "w", "PDA [\"protocol_config\"]"],
+          ["pending_authority", "w", "PDA [\"pending_authority\", protocol_config]; closed to previous_authority"],
+        ]}
+      />
+      <p>No args.</p>
+
+      <H2 id="cancel_authority_transfer_v0">cancel_authority_transfer_v0</H2>
+      <p>
+        The current authority withdraws a pending transfer; the <C>PendingAuthorityV0</C> rent returns
+        to it. Discriminator <C>[36,25,228,98,124,65,32,211]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["authority", "w, s", "Must equal protocol_config.authority (UnauthorizedAuthority); receives the rent"],
+          ["protocol_config", "", "PDA [\"protocol_config\"]"],
+          ["pending_authority", "w", "PDA [\"pending_authority\", protocol_config]; closed to authority"],
+        ]}
+      />
+      <p>No args.</p>
+
+      <Callout title="Mainnet authority">
+        <p>
+          Before mainnet, transfer the authority to a multisig (for example a Squads vault) with{" "}
+          <C>propose_authority_v0</C> and <C>accept_authority_v0</C>, signed from the multisig.
+        </p>
+      </Callout>
 
       <Callout title="Token accounts" tone="neutral">
         <p>

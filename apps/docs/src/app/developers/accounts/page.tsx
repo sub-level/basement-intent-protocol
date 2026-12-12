@@ -19,7 +19,7 @@ export default function AccountsPage() {
     <Page
       eyebrow="Developers"
       title="Account layouts"
-      lead="Borsh layouts of the two program accounts. Offsets are bytes from the start of account data, including the 8 byte Anchor discriminator."
+      lead="Borsh layouts of the three program accounts. Offsets are bytes from the start of account data, including the 8 byte Anchor discriminator."
     >
       <H2 id="protocol-config">ProtocolConfigV0</H2>
       <p>
@@ -29,25 +29,27 @@ export default function AccountsPage() {
       <Layout
         fields={[
           ["0", "discriminator", "[u8; 8]", "Anchor account discriminator"],
-          ["8", "authority", "Pubkey", "Signs update_protocol_v0"],
+          ["8", "authority", "Pubkey", "Signs update_protocol_v0; changed only by the two-step transfer"],
           ["40", "treasury_token_owner", "Pubkey", "Owner of the treasury token account"],
           ["72", "attester", "Pubkey", "The only key whose readings are accepted"],
           ["104", "protocol_fee_bps", "u16", "At most 100"],
           ["106", "keeper_fee_bps", "u16", "At most 50"],
-          ["108", "max_attestation_age_secs", "i64", "1 to 300"],
-          ["116", "paused", "bool", "Blocks create, tick, and execute"],
+          ["108", "max_attestation_age_secs", "i64", "1 to 60"],
+          ["116", "paused", "bool", "Blocks create, tick, and execute (not revoke or expired refunds)"],
           ["117", "bump", "u8", "PDA bump"],
         ]}
       />
 
       <H2 id="intent">IntentV0</H2>
       <p>
-        One per intent, at PDA <C>[&quot;intent&quot;, owner, intent_id LE]</C>. Size 286 bytes (8 +{" "}
+        One per intent, at PDA <C>[&quot;intent&quot;, owner, intent_id LE]</C>. Size 370 bytes (8 +{" "}
         <C>INIT_SPACE</C>, with room for a 64 byte <C>asset_id</C>). Discriminator{" "}
-        <C>[156,139,33,200,52,214,103,240]</C>. <C>asset_id</C> is the only variable length field and is
-        stored last, so every other field has a fixed offset. Execute and revoke close the account and
-        return its rent to the owner, so a settled intent has no account at its address. Its outcome is
-        in the <C>IntentExecutedV0</C> or <C>IntentRevokedV0</C> event.
+        <C>[156,139,33,200,52,214,103,240]</C>. Every field up to and including <C>asset_id</C> (offset
+        218) has a fixed offset. <C>asset_id</C> is the only variable length field; the fields after it
+        start at <C>222 + len(asset_id)</C>, so decode them with the IDL coder rather than fixed offsets.
+        Execute, revoke, and the expired refund close the account and return its rent to the owner, so a
+        settled intent has no account at its address. Its outcome is in the <C>IntentExecutedV0</C>,{" "}
+        <C>IntentRevokedV0</C>, or <C>IntentExpiredRefundedV0</C> event.
       </p>
       <Layout
         fields={[
@@ -75,6 +77,41 @@ export default function AccountsPage() {
           ["216", "bump", "u8", "Intent PDA bump"],
           ["217", "escrow_bump", "u8", "Escrow PDA bump"],
           ["218", "asset_id", "String", "u32 LE length, then up to 64 bytes"],
+          ["222 + L", "protocol_fee_bps", "u16", "Protocol fee copied from the config at create; execute charges it"],
+          ["224 + L", "keeper_fee_bps", "u16", "Keeper fee copied from the config at create; execute charges it"],
+          ["226 + L", "last_sequence", "u64", "Sequence of the last accepted reading; 0 until the first"],
+          ["234 + L", "last_source_updated_at", "i64", "CoinGecko update time of the last counted hit; 0 until the first"],
+          ["242 + L", "_reserved", "[u8; 64]", "Zeroed space for future fields"],
+        ]}
+      />
+      <p>
+        <C>L</C> is the byte length of <C>asset_id</C> (at most 64). Unused bytes after <C>_reserved</C>{" "}
+        (when <C>L &lt; 64</C>) are zero.
+      </p>
+      <Callout title="Adding fields" tone="neutral">
+        <p>
+          A new <C>IntentV0</C> or <C>PendingAuthorityV0</C> field must be carved out of{" "}
+          <C>_reserved</C> (shrinking it by the field&apos;s size), so the account size and every
+          existing offset stay the same and existing accounts keep deserializing. Growing the account
+          strands every existing one: accounts created before the fee, sequence, and source fields were
+          appended are 286 bytes and no longer deserialize.
+        </p>
+      </Callout>
+
+      <H2 id="pending-authority">PendingAuthorityV0</H2>
+      <p>
+        At most one, at PDA <C>[&quot;pending_authority&quot;, protocol_config]</C>, while an authority
+        transfer is pending. Created by <C>propose_authority_v0</C>, closed by{" "}
+        <C>accept_authority_v0</C> or <C>cancel_authority_transfer_v0</C>. Size 105 bytes (8 +{" "}
+        <C>INIT_SPACE</C>). Discriminator <C>[103,189,7,38,5,203,211,72]</C>.
+      </p>
+      <Layout
+        fields={[
+          ["0", "discriminator", "[u8; 8]", "Anchor account discriminator"],
+          ["8", "config", "Pubkey", "The ProtocolConfigV0 this transfer is for"],
+          ["40", "new_authority", "Pubkey", "The only key that can accept"],
+          ["72", "bump", "u8", "PDA bump"],
+          ["73", "_reserved", "[u8; 32]", "Zeroed space for future fields"],
         ]}
       />
 
@@ -102,7 +139,8 @@ const armed = await program.account.intentV0.all([
       <H2 id="escrow">Escrow token account</H2>
       <p>
         A standard SPL or Token-2022 token account at PDA <C>[&quot;escrow&quot;, intent]</C>, with mint{" "}
-        <C>escrow_mint</C> and authority set to the intent PDA. It is closed on execute and revoke.
+        <C>escrow_mint</C> and authority set to the intent PDA. It is closed on execute, revoke, and the
+        expired refund.
       </p>
 
       <Callout title="Read layouts from the IDL" tone="neutral">

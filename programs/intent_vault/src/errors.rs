@@ -88,4 +88,14 @@ pub enum IntentError {
     CooldownTooLong,
     #[msg("Spaced confirmations cannot all fit before the intent expires")]
     CooldownExceedsExpiry,
+    #[msg("Attestation sequence must be greater than the intent's last sequence")]
+    StaleSequence,
+    #[msg("Signer is not the protocol authority")]
+    UnauthorizedAuthority,
+    #[msg("Signer is not the proposed new authority")]
+    UnauthorizedPendingAuthority,
+    #[msg("Attestation source_updated_at must be <= its timestamp")]
+    InvalidSourceTimestamp,
+    #[msg("Intent has not expired yet")]
+    IntentNotExpired,
 }

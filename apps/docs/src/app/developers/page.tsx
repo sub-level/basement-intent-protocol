@@ -47,8 +47,8 @@ RUSTUP_TOOLCHAIN=nightly-2025-02-03 anchor idl build -p intent_vault \\
       <Code
         lang="shell"
         code={`
-cargo test -p intent_vault          # Rust unit tests (asset id validation, confirmation counting)
-anchor test --skip-build            # localnet suite: tests/intent_vault.ts, tests/security.ts
+cargo test -p intent_vault          # Rust unit tests (asset ids, confirmation counting, V1 message layout)
+anchor test --skip-build            # localnet suite: tests/attester_sequence_store.ts, tests/intent_vault.ts, tests/security.ts
 `}
       />
       <p>
@@ -78,7 +78,10 @@ npx tsx scripts/devnet-init.ts
             <C key="e">AUTHORITY_KEYPAIR_PATH</C>,
             "Keypair file of the protocol authority and rent payer. Must be the program's upgrade authority",
           ],
-          [<C key="e">ATTESTER_KEYPAIR_PATH</C>, "Keypair file; only its public key is stored as attester"],
+          [
+            <C key="e">ATTESTER_KEYPAIR_PATH</C>,
+            "A dedicated keypair file; only its public key is stored as attester. The script refuses a key equal to the authority or the upgrade authority",
+          ],
           [<C key="e">PROTOCOL_TREASURY_OWNER</C>, "Base58 owner of the treasury token accounts"],
         ]}
       />
@@ -93,7 +96,8 @@ npx tsx scripts/devnet-init.ts
       />
       <p>
         The script checks that the program account is executable and that the authority key is the
-        program&apos;s upgrade authority before it sends anything. If the config already exists, it
+        program&apos;s upgrade authority, and that the attester is neither of them, before it sends
+        anything. If the config already exists, it
         prints <C>already_initialized</C> only when the stored authority and attester equal the ones from
         the env; any difference is an error. It prints only public keys and the transaction signature.
       </p>

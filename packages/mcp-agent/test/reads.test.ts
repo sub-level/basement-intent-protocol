@@ -57,6 +57,10 @@ describe("get_intent", () => {
       confirmations: 1,
       last_attestation_ts: String(NOW_SECS - 30),
       last_attested_price_e8: "15950000000",
+      last_sequence: "4",
+      last_source_updated_at: String(NOW_SECS - 45),
+      protocol_fee_bps: 50,
+      keeper_fee_bps: 25,
       expires_at: String(NOW_SECS + 86_400),
       expires_at_iso: "2027-01-16T08:00:00.000Z",
       status: "armed",
@@ -126,6 +130,8 @@ describe("coingecko_quote", () => {
     securityFlags: 2,
     gtScore: 88.5,
     observedAtSecs: NOW_SECS,
+    sourceUpdatedAtSecs: NOW_SECS - 20,
+    sourceUpdatedAtIsFetchTime: false,
     source,
   });
 
@@ -147,6 +153,8 @@ describe("coingecko_quote", () => {
       top10_holder_bps: 3150,
       mint_authority_active: false,
       freeze_authority_active: true,
+      source_updated_at: NOW_SECS - 20,
+      source_updated_at_is_fetch_time: false,
       attribution: "Price data by CoinGecko (https://www.coingecko.com)",
     });
     expect(out.summary).to.contain("Top 10 holders own 31.5%");

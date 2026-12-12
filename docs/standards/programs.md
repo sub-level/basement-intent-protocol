@@ -15,6 +15,7 @@ Always initialize new Anchor accounts with `set_inner(AccountV0 { .. })` listing
 ## Oracle & Signature Bindings
 - Bind every Ed25519 oracle attestation to a domain separator, `program_id`, the exact `intent` pubkey, `asset_id_hash`, and `timestamp`. A signature valid for one intent or program must fail on any other.
 - Store `last_attestation_ts` on the intent PDA and require strictly increasing timestamps (`require_gt!`) to prevent replay.
+- Bind the attester's per-intent `sequence` and require it to strictly increase (`StaleSequence`); a hit counts toward a run only at `last_sequence + 1`, so a withheld signed reading restarts the run.
 - Verify the Ed25519 precompile instruction via `sysvar::instructions` at the immediately preceding instruction index (or explicit index verified against `ed25519_program::ID`).
 - Service wallets (keepers/attesters) never pay user rent; the user funds escrow rent and receives rent back on `revoke_intent_v0` or settlement.
 

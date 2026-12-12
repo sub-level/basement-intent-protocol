@@ -27,6 +27,7 @@ export async function GET() {
             freezeAuthorityActive: snap.freezeAuthorityActive,
             gtScore: snap.gtScore,
             observedAtSecs: snap.observedAtSecs,
+            sourceUpdatedAtSecs: snap.sourceUpdatedAtSecs,
           };
         } catch (err: unknown) {
           return {

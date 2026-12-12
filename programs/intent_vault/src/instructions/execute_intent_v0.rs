@@ -125,10 +125,11 @@ pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Resu
         IntentError::ExceedsMaxSpend
     );
 
-    // Multiply before dividing in u128; narrow with try_into (never `as`).
+    // Fees use the rates fixed on the intent at create. Multiply before dividing in u128; narrow
+    // with try_into (never `as`).
     let spend_u128 = u128::from(args.spend_amount);
     let protocol_fee: u64 = spend_u128
-        .checked_mul(u128::from(config.protocol_fee_bps))
+        .checked_mul(u128::from(intent.protocol_fee_bps))
         .ok_or_else(|| error!(IntentError::MathOverflow))?
         .checked_div(BPS_DENOMINATOR)
         .ok_or_else(|| error!(IntentError::MathOverflow))?
@@ -136,7 +137,7 @@ pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Resu
         .map_err(|_| error!(IntentError::MathOverflow))?;
 
     let keeper_fee: u64 = spend_u128
-        .checked_mul(u128::from(config.keeper_fee_bps))
+        .checked_mul(u128::from(intent.keeper_fee_bps))
         .ok_or_else(|| error!(IntentError::MathOverflow))?
         .checked_div(BPS_DENOMINATOR)
         .ok_or_else(|| error!(IntentError::MathOverflow))?
