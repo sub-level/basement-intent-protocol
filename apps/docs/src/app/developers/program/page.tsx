@@ -58,6 +58,8 @@ export default function ProgramPage() {
           [<C key="c">MAX_CONFIRMATIONS</C>, "5", "Highest required_confirmations"],
           [<C key="c">MAX_CONFIRMATION_WINDOW_MULTIPLIER</C>, "10", "Gap over cooldown x 10 resets the count"],
           [<C key="c">MIN_CONFIRMATION_WINDOW_SECS</C>, "60", "Lower bound of that reset window"],
+          [<C key="c">MIN_CONFIRMATION_COOLDOWN_SECS</C>, "10", "Lowest cooldown when required_confirmations > 1"],
+          [<C key="c">MAX_CONFIRMATION_COOLDOWN_SECS</C>, "86400", "Highest cooldown (1 day)"],
           [<C key="c">FLAG_MINT_AUTHORITY_ACTIVE</C>, "0b01", "Bit 0 of security_flags"],
           [<C key="c">FLAG_FREEZE_AUTHORITY_ACTIVE</C>, "0b10", "Bit 1 of security_flags"],
           [<C key="c">MAX_ASSET_ID_LEN</C>, "64", "Max asset id bytes"],
@@ -99,6 +101,15 @@ export default function ProgramPage() {
             <C key="e">IntentTickRecordedV0</C>,
             <C key="i">record_tick_v0</C>,
             <C key="f">intent, asset_id, price_e8, attestation_ts, confirmations, required_confirmations</C>,
+          ],
+          [
+            <C key="e">IntentTickMissedV0</C>,
+            <C key="i">record_tick_v0</C>,
+            <C key="f">
+              intent, asset_id, price_e8, attestation_ts, reason (TickMissReasonV0: InsufficientPoolLiquidity,
+              HolderConcentrationTooHigh, MintAuthorityActive, FreezeAuthorityActive, TriggerConditionNotMet),
+              previous_confirmations
+            </C>,
           ],
           [
             <C key="e">IntentExecutedV0</C>,

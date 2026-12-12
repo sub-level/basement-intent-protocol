@@ -39,8 +39,21 @@ export default function SafetyPage() {
           one.
         </li>
         <li>
-          <strong>Spaced confirmations.</strong> Several readings, a cooldown between them, and a reset
-          if they are too far apart.
+          <strong>Spaced confirmations.</strong> Several readings in a row that meet the trigger, at least
+          10 s apart when more than one is required, and a reset if they are too far apart. A signed
+          reading that misses the trigger or a market guard resets the count to 0. The spacing must fit
+          before the intent expires.
+        </li>
+        <li>
+          <strong>Safe escrow mints.</strong> Token-2022 mints with a transfer fee, a transfer hook, or a
+          permanent delegate are rejected at create. A fee would leave the escrow short and block its
+          close, a hook could block every payout and refund, and a permanent delegate could move the
+          escrowed tokens.
+        </li>
+        <li>
+          <strong>Protected setup.</strong> Only the program&apos;s upgrade authority can call{" "}
+          <C>initialize_protocol_v0</C>, so nobody can install their own attester between deploy and
+          initialize.
         </li>
         <li>
           <strong>Owner exit.</strong> The owner can revoke an Armed intent at any time, including while
@@ -80,9 +93,8 @@ export default function SafetyPage() {
           <strong>A compromised attester or authority key.</strong> See above.
         </li>
         <li>
-          <strong>A price that moves back.</strong> Execution does not read the market again. A failed
-          reading does not reset the count either: only a long gap does. If the price meets the trigger,
-          moves away, and meets it again within the window, the count keeps going.
+          <strong>A price that moves back after the last confirmation.</strong> Execution does not read
+          the market again. See the known limitations below.
         </li>
         <li>
           <strong>Keeper choice of amount.</strong> The keeper picks <C>spend_amount</C> anywhere from{" "}
@@ -100,6 +112,42 @@ export default function SafetyPage() {
         <li>
           <strong>Program upgrades.</strong> The devnet program is deployed with the upgradeable loader.
           Whoever holds its upgrade authority can change the code.
+        </li>
+      </ul>
+
+      <H2 id="known-limitations">Known limitations</H2>
+      <p>These are not fixed in version 0:</p>
+      <ul>
+        <li>
+          <strong>Unaudited.</strong> The program has not had a professional security audit. It needs one
+          before mainnet.
+        </li>
+        <li>
+          <strong>Fees are read at execute time.</strong> The fees come from the protocol config when the
+          intent executes, not when it was created. The authority can raise them up to the hard caps (1%
+          protocol + 0.5% keeper) for intents that already exist.
+        </li>
+        <li>
+          <strong>One authority key, no rotation.</strong> The authority cannot be changed, and it is a
+          single key. It should be a multisig.
+        </li>
+        <li>
+          <strong>Attester key per cluster.</strong> Signatures bind the program id, not the cluster. Use
+          a separate attester key on each cluster, and never the deploy wallet, or a devnet signature could
+          be valid on mainnet for an intent at the same address.
+        </li>
+        <li>
+          <strong>A keeper can hold back misses.</strong> The reset only happens when a miss is submitted.
+          A keeper that submits only the hits can still add up separate dips within the stale window. The
+          real fix is a signed sequence number from the attester in a future attestation version.
+        </li>
+        <li>
+          <strong>The trigger is not re-checked at execute.</strong> The last confirmation can be up to{" "}
+          <C>max_attestation_age_secs</C> old when the payout runs.
+        </li>
+        <li>
+          <strong>Freeze authority on the escrow mint.</strong> If the escrow mint has a freeze authority,
+          it can freeze the escrow and lock the funds, including the owner&apos;s refund.
         </li>
       </ul>
 

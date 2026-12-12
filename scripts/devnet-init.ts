@@ -3,9 +3,13 @@
  *
  * Env (all required, no fallbacks):
  * - SOLANA_RPC_URL            devnet RPC
- * - AUTHORITY_KEYPAIR_PATH    protocol authority + rent payer (the deploy wallet)
+ * - AUTHORITY_KEYPAIR_PATH    protocol authority + rent payer; must be the program's upgrade
+ *                             authority (the program rejects anyone else: UnauthorizedInitializer)
  * - ATTESTER_KEYPAIR_PATH     only its public key is stored onchain as `attester`
  * - PROTOCOL_TREASURY_OWNER   base58 owner of the treasury token accounts
+ *
+ * If the config already exists, the script succeeds only when its stored authority and attester
+ * equal the ones above; any difference fails (someone else initialized it, or the env is wrong).
  *
  * Prints only public keys and the transaction signature; never key material.
  */
@@ -17,6 +21,19 @@ import { BN } from "@coral-xyz/anchor";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import type { IntentVault } from "../target/types/intent_vault";
 import { deriveProtocolConfigPda } from "../packages/sdk/src";
+
+const BPF_LOADER_UPGRADEABLE_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+
+/**
+ * Upgrade authority stored in a ProgramData account (loader-owned, not an Anchor account):
+ * u32 tag (3 = ProgramData) + u64 slot + u8 option + 32-byte authority. `null` = immutable.
+ */
+function programDataUpgradeAuthority(data: Buffer): PublicKey | null {
+  if (data.length < 45 || data.readUInt32LE(0) !== 3) {
+    throw new Error("Program data account is not a ProgramData account");
+  }
+  return data[12] === 1 ? new PublicKey(data.subarray(13, 45)) : null;
+}
 
 /** 25 bps = 0.25% protocol fee (hard cap 100 bps onchain). */
 const PROTOCOL_FEE_BPS = 25;
@@ -64,6 +81,16 @@ async function main() {
   const [protocolConfigPda] = deriveProtocolConfigPda(program.programId);
   if (await provider.connection.getAccountInfo(protocolConfigPda)) {
     const config = await program.account.protocolConfigV0.fetch(protocolConfigPda);
+    if (!config.authority.equals(authority.publicKey)) {
+      throw new Error(
+        `ProtocolConfigV0 already exists with authority ${config.authority.toBase58()}, expected ${authority.publicKey.toBase58()}`
+      );
+    }
+    if (!config.attester.equals(attester)) {
+      throw new Error(
+        `ProtocolConfigV0 already exists with attester ${config.attester.toBase58()}, expected ${attester.toBase58()}`
+      );
+    }
     console.log(
       JSON.stringify(
         {
@@ -80,6 +107,21 @@ async function main() {
     return;
   }
 
+  const [programData] = PublicKey.findProgramAddressSync(
+    [program.programId.toBuffer()],
+    BPF_LOADER_UPGRADEABLE_ID
+  );
+  const programDataAccount = await provider.connection.getAccountInfo(programData);
+  if (!programDataAccount?.owner.equals(BPF_LOADER_UPGRADEABLE_ID)) {
+    throw new Error(`Program data account ${programData.toBase58()} not found`);
+  }
+  const upgradeAuthority = programDataUpgradeAuthority(programDataAccount.data);
+  if (!upgradeAuthority?.equals(authority.publicKey)) {
+    throw new Error(
+      `AUTHORITY_KEYPAIR_PATH (${authority.publicKey.toBase58()}) is not the program upgrade authority (${upgradeAuthority?.toBase58() ?? "none: program is immutable"})`
+    );
+  }
+
   const signature = await program.methods
     .initializeProtocolV0({
       treasuryTokenOwner: treasuryOwner,
@@ -88,7 +130,7 @@ async function main() {
       keeperFeeBps: KEEPER_FEE_BPS,
       maxAttestationAgeSecs: new BN(MAX_ATTESTATION_AGE_SECS),
     })
-    .accounts({ authority: authority.publicKey })
+    .accounts({ authority: authority.publicKey, programData })
     .rpc();
 
   const config = await program.account.protocolConfigV0.fetch(protocolConfigPda);

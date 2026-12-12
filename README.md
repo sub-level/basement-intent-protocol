@@ -14,8 +14,10 @@ Static wallet spending limits (Squads, Crossmint, Turnkey) only check **who** an
 2. **Signed CoinGecko Market Proofs:** Keepers attach Ed25519-signed CoinGecko attestations bound to `(domain, program_id, intent_pubkey, asset_id_hash, price_e8, pool_liquidity_usd_e2, top10_holder_bps, security_flags, timestamp)`.
 3. **4 Fail-Safe Onchain Guardrails:**
    - Rejects `price == 0`, stale proofs (older than `max_attestation_age_secs`, 1–300 s; 30 s on devnet), future timestamps, and invalid/tampered Ed25519 signatures.
-   - Requires **spaced confirmations** (1–5 per intent, 2 by default; `confirmation_cooldown_secs` apart) + strictly increasing timestamps (`ReplayAttestation`) so 1-second glitches or replays cannot fire orders.
+   - Requires **spaced confirmations in a row** (1–5 per intent, 2 by default; `confirmation_cooldown_secs` apart, 10 s–1 day when more than one is required, and the spacing must fit before expiry) + strictly increasing timestamps (`ReplayAttestation`) so 1-second glitches or replays cannot fire orders. A signed reading that misses the trigger or a guard resets the count to 0 (`IntentTickMissedV0`).
    - Enforces minimum DEX pool liquidity, revoked mint/freeze authority, and top-10 holder concentration caps directly in Rust.
+   - Rejects Token-2022 escrow mints with a transfer fee, transfer hook, or permanent delegate at create.
+   - Only the program's upgrade authority can run `initialize_protocol_v0`.
    - Enforces hard spend ceilings (`ExceedsMaxSpend`), exact fee splits (`u128` checked math), automatic unspent refunds, and 1-tx owner revoke. Execute and revoke close both the escrow and the intent account, so all rent SOL goes back to the owner.
 
 ## Any CoinGecko Asset, No Registry
@@ -48,15 +50,15 @@ If WIF drops below $0.30 with $100k liquidity, spend up to 50 USDC on this PSA 1
 ## How Solana Is Used
 
 - **Anchor Program (`programs/intent_vault`, Program ID `7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ`):**
-  - `initialize_protocol_v0` / `update_protocol_v0` — global `ProtocolConfigV0` PDA (attester key, fee caps, pause switch).
+  - `initialize_protocol_v0` / `update_protocol_v0` — global `ProtocolConfigV0` PDA (attester key, fee caps, pause switch). Initialize takes `program` + `program_data` and only accepts the upgrade authority (`UnauthorizedInitializer`).
   - `create_intent_v0` — validates `asset_id`, computes `asset_id_hash`, creates the `IntentV0` PDA + `escrow_token_account` PDA using **Token-2022 / SPL `token_interface`** and `transfer_checked`.
-  - `record_tick_v0` — verifies the preceding Solana **Ed25519 precompile instruction** via `sysvar::instructions` and enforces all price, freshness, cooldown, liquidity, and token-security guardrails.
+  - `record_tick_v0` — verifies the preceding Solana **Ed25519 precompile instruction** via `sysvar::instructions` and enforces price, freshness, and replay checks (errors). A genuine reading that fails the liquidity, holder, authority, or trigger check is a miss: `confirmations` resets to 0. A hit adds a confirmation (cooldown applies, capped at `required_confirmations`).
   - `execute_intent_v0` — settles net funds to `destination_owner`, splits protocol + keeper fees, refunds unspent tokens, and closes the escrow and the intent, returning their rent SOL to the intent owner.
   - `revoke_intent_v0` — instant 1-tx user cancel returning 100% of escrowed tokens and closing the escrow and intent (rent SOL back to the owner).
-- **Events:** `IntentCreatedV0`, `IntentTickRecordedV0`, `IntentExecutedV0`, `IntentRevokedV0`, each carrying the intent pubkey and `asset_id`, so indexers can follow intents from logs.
+- **Events:** `IntentCreatedV0`, `IntentTickRecordedV0`, `IntentTickMissedV0`, `IntentExecutedV0`, `IntentRevokedV0`, each carrying the intent pubkey and `asset_id`, so indexers can follow intents from logs.
 - **`IntentV0` layout:** every fixed-size field has a fixed offset; `asset_id` is stored last. `status` is at byte 215 (`INTENT_V0_STATUS_OFFSET` in the SDK), which the keeper's `scan` mode uses as a `getProgramAccounts` memcmp filter for Armed intents.
 - **SDK (`packages/sdk`):** `buildCreateIntentV0Instruction(owner, assetId, args, accounts)` builds the instruction without Anchor or the IDL so any wallet app can compose it into its own transaction; plus `parseAssetId`, `deriveIntentPda`, `deriveEscrowPda`, `COIN_ASSET_NEUTRAL_GUARDS`.
-- **Keeper (`packages/keeper`):** resolves each intent's CoinGecko source from its onchain `asset_id`, signs the attestation, and records ticks or settles. `scan` steps every Armed intent.
+- **Keeper (`packages/keeper`):** resolves each intent's CoinGecko source from its onchain `asset_id`, signs the attestation, and records hits, records misses when `confirmations > 0` (to reset the count), or settles. `scan` steps every Armed intent.
 
 ## Repo Layout
 
@@ -88,7 +90,8 @@ pnpm install
 anchor build --no-idl
 RUSTUP_TOOLCHAIN=nightly-2025-02-03 anchor idl build -p intent_vault -o target/idl/intent_vault.json -t target/types/intent_vault.ts
 
-# 4. Run Rust unit tests and the localnet suite (11 tests)
+# 4. Run Rust unit tests and the localnet suite (20 tests). Anchor.toml sets [test] upgradeable = true
+#    so the provider wallet is the program's upgrade authority, which initialize_protocol_v0 requires.
 cargo test -p intent_vault
 anchor test --skip-build
 
@@ -105,7 +108,7 @@ npx tsx packages/keeper/src/cli.ts scan
 # Devnet only accepts sBPF v3 programs; needs Agave CLI 2.3+
 (cd programs/intent_vault && cargo build-sbf --tools-version v1.57 --arch v3)
 solana program deploy target/deploy/intent_vault.so --program-id 7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ -u devnet
-npx tsx scripts/devnet-init.ts
+npx tsx scripts/devnet-init.ts   # AUTHORITY_KEYPAIR_PATH must be the upgrade authority
 
 # 8. Start the Next.js demo web app (http://localhost:3030)
 set -a && source .env && set +a
@@ -123,6 +126,10 @@ claude mcp add basement-intents -- node packages/mcp-agent/bin/basement-intent-m
 ```
 
 Needs `SOLANA_RPC_URL`, `SOLANA_CLUSTER`, `COINGECKO_API_KEY` and the IDL from `anchor build` (or `INTENT_VAULT_IDL_PATH`). Docs: `apps/docs` → Developers → MCP agent.
+
+## Known Limitations
+
+Unaudited: needs a professional security audit before mainnet. Not fixed in V0: fees are read at execute time (the authority can raise them within the 1% + 0.5% caps for existing intents); the authority cannot be rotated and should be a multisig; attestations are not bound to a cluster, so use a separate attester key per cluster and never the deploy wallet; a keeper can still withhold miss ticks (the real fix is a signed sequence number in a future attestation version); the trigger is not re-checked at execute (the last confirmation can be up to `max_attestation_age_secs` old); a freeze authority on the escrow mint can lock escrowed funds. Details: `apps/docs` → Safety model.
 
 ## Built From 1 Dec 2026 Onwards
 

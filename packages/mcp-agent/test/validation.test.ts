@@ -118,6 +118,19 @@ describe("prepare_create_intent input validation", () => {
     ["0 confirmations", { required_confirmations: 0 }, "InvalidRequiredConfirmations"],
     ["6 confirmations", { required_confirmations: 6 }, "InvalidRequiredConfirmations"],
     ["negative cooldown", { confirmation_cooldown_secs: -1 }, "InvalidCooldown"],
+    ["cooldown above 86400", { required_confirmations: 1, confirmation_cooldown_secs: 86_401 }, "CooldownTooLong"],
+    ["cooldown 9s with 2 confirmations", { confirmation_cooldown_secs: 9 }, "CooldownTooShort"],
+    ["cooldown 0s with 5 confirmations", { required_confirmations: 5, confirmation_cooldown_secs: 0 }, "CooldownTooShort"],
+    [
+      "4 x 1000s cooldowns in a 3600s lifetime",
+      { required_confirmations: 5, confirmation_cooldown_secs: 1000, expires_in_secs: 3600 },
+      "CooldownExceedsExpiry",
+    ],
+    [
+      "a 3600s cooldown in a 3600s lifetime",
+      { required_confirmations: 2, confirmation_cooldown_secs: 3600, expires_in_secs: 3600 },
+      "CooldownExceedsExpiry",
+    ],
     ["holder bps above 10000", { asset_id: "sol:DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", max_top10_holder_bps: 10_001 }, "InvalidHolderBps"],
     ["both expiry fields", { expires_at: NOW_SECS + 60 }, "InvalidExpiryInput"],
     ["no expiry field", { expires_in_secs: undefined }, "InvalidExpiryInput"],
@@ -134,6 +147,18 @@ describe("prepare_create_intent input validation", () => {
       expect(check(patch)).to.equal(code);
     });
   }
+
+  it("accepts cooldown boundaries: 10s with 2 confirmations, 86400s with room before expiry, 0s with 1 confirmation", () => {
+    expect(validateCreateIntentInput({ ...base, confirmation_cooldown_secs: 10 }, NOW_SECS).confirmationCooldownSecs).to.equal(10n);
+    expect(
+      validateCreateIntentInput({ ...base, confirmation_cooldown_secs: 86_400, expires_in_secs: 86_401 }, NOW_SECS)
+        .confirmationCooldownSecs
+    ).to.equal(86_400n);
+    expect(
+      validateCreateIntentInput({ ...base, required_confirmations: 1, confirmation_cooldown_secs: 0 }, NOW_SECS)
+        .confirmationCooldownSecs
+    ).to.equal(0n);
+  });
 
   it("accepts the boundary values 1 and 5 confirmations, 0 cooldown, 10000 bps", () => {
     expect(validateCreateIntentInput({ ...base, required_confirmations: 1, confirmation_cooldown_secs: 0 }, NOW_SECS).requiredConfirmations).to.equal(1);

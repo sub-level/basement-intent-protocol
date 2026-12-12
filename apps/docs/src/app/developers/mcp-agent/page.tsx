@@ -142,7 +142,11 @@ claude mcp add basement-intents \\
           [<C key="i">min_spend</C>, "decimal string", "Whole tokens; scaled with the mint's real decimals"],
           [<C key="i">max_spend</C>, "decimal string", "Whole tokens; this amount is escrowed now"],
           [<C key="i">required_confirmations</C>, "integer", "1 to 5"],
-          [<C key="i">confirmation_cooldown_secs</C>, "integer", "0 or more"],
+          [
+            <C key="i">confirmation_cooldown_secs</C>,
+            "integer",
+            "0 to 86400; at least 10 when required_confirmations > 1; cooldown x (required_confirmations - 1) shorter than the lifetime",
+          ],
           [<C key="i">expires_at</C> , "integer, optional", "Unix seconds. Give this or expires_in_secs"],
           [<C key="i">expires_in_secs</C>, "integer, optional", "Seconds from now"],
           [<C key="i">min_pool_liquidity_usd</C>, "decimal string, optional", "sol: default 250000; cg: must be 0 or omitted"],
@@ -207,7 +211,7 @@ claude mcp add basement-intents \\
         rows={[
           [
             "Program (IntentError)",
-            "EmptyAssetId, AssetIdTooLong, UnsupportedAssetIdPrefix, InvalidSolanaMintAssetId, InvalidCoinGeckoAssetId, InvalidPubkey, ZeroTargetPrice, ZeroSpendAmount, InvalidSpendBounds, InvalidRequiredConfirmations, InvalidCooldown, InvalidHolderBps, InvalidExpiry, CoinAssetGuardsNotNeutral, ProtocolPaused, IntentNotArmed",
+            "EmptyAssetId, AssetIdTooLong, UnsupportedAssetIdPrefix, InvalidSolanaMintAssetId, InvalidCoinGeckoAssetId, InvalidPubkey, ZeroTargetPrice, ZeroSpendAmount, InvalidSpendBounds, InvalidRequiredConfirmations, InvalidCooldown, CooldownTooShort, CooldownTooLong, CooldownExceedsExpiry, InvalidHolderBps, InvalidExpiry, CoinAssetGuardsNotNeutral, ProtocolPaused, IntentNotArmed",
           ],
           [
             "Server",

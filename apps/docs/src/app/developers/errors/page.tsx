@@ -20,12 +20,12 @@ const ERRORS: readonly (readonly [number, string, string])[] = [
   [6012, "StaleAttestation", "record_tick with a reading older than max_attestation_age_secs; execute when the last reading is older than that"],
   [6013, "FutureAttestation", "record_tick with a timestamp more than 15 s after the cluster time"],
   [6014, "ReplayAttestation", "record_tick with a timestamp at or before last_attestation_ts: the intent's creation time before the first reading, the last reading after that"],
-  [6015, "CooldownNotElapsed", "record_tick after the first confirmation, less than confirmation_cooldown_secs after the last reading"],
-  [6016, "InsufficientPoolLiquidity", "record_tick with pool_liquidity_usd_e2 below min_pool_liquidity_usd_e2"],
-  [6017, "HolderConcentrationTooHigh", "record_tick with top10_holder_bps above max_top10_holder_bps"],
-  [6018, "MintAuthorityActive", "record_tick with bit 0 set when reject_mint_authority is true"],
-  [6019, "FreezeAuthorityActive", "record_tick with bit 1 set when reject_freeze_authority is true"],
-  [6020, "TriggerConditionNotMet", "record_tick with a price that does not meet the trigger"],
+  [6015, "CooldownNotElapsed", "record_tick with a reading that meets the trigger and every guard, after the first confirmation, less than confirmation_cooldown_secs after the last reading"],
+  [6016, "InsufficientPoolLiquidity", "Not returned. record_tick records this as a miss (IntentTickMissedV0 reason) and resets confirmations to 0"],
+  [6017, "HolderConcentrationTooHigh", "Not returned. record_tick records this as a miss (IntentTickMissedV0 reason)"],
+  [6018, "MintAuthorityActive", "Not returned. record_tick records this as a miss (IntentTickMissedV0 reason)"],
+  [6019, "FreezeAuthorityActive", "Not returned. record_tick records this as a miss (IntentTickMissedV0 reason)"],
+  [6020, "TriggerConditionNotMet", "Not returned. record_tick records this as a miss (IntentTickMissedV0 reason)"],
   [6021, "InvalidEd25519Instruction", "record_tick when the previous instruction is missing, not the Ed25519 program, has accounts, is not one signature with inline data, or its offsets are out of bounds"],
   [6022, "InvalidAttester", "record_tick when the Ed25519 public key is not protocol_config.attester"],
   [6023, "AttestationPayloadMismatch", "record_tick when the signed message is not 141 bytes or differs from the message the program rebuilds"],
@@ -41,6 +41,13 @@ const ERRORS: readonly (readonly [number, string, string])[] = [
   [6033, "InvalidSolanaMintAssetId", "create with a sol: id that is not base58, not 32 bytes, or the all-zero key"],
   [6034, "InvalidCoinGeckoAssetId", "create with a cg: id that is empty or has a character outside [a-z0-9-_.]"],
   [6035, "CoinAssetGuardsNotNeutral", "create a cg: intent with any guard other than 0, 10000, false, false"],
+  [6036, "UnauthorizedInitializer", "initialize_protocol_v0 signed by a key that is not the program's upgrade authority"],
+  [6037, "MintTransferFeeNotSupported", "create with a Token-2022 escrow mint that has the TransferFeeConfig extension"],
+  [6038, "MintTransferHookNotSupported", "create with a Token-2022 escrow mint that has the TransferHook extension"],
+  [6039, "MintPermanentDelegateNotSupported", "create with a Token-2022 escrow mint that has the PermanentDelegate extension"],
+  [6040, "CooldownTooShort", "create with required_confirmations above 1 and confirmation_cooldown_secs below 10"],
+  [6041, "CooldownTooLong", "create with confirmation_cooldown_secs above 86400"],
+  [6042, "CooldownExceedsExpiry", "create where confirmation_cooldown_secs x (required_confirmations - 1) is not shorter than expires_at minus the current cluster time"],
 ];
 
 export default function ErrorsPage() {
@@ -58,8 +65,8 @@ export default function ErrorsPage() {
 
       <H2 id="order">Order matters</H2>
       <p>
-        Each handler returns the first check that fails. In <C>create_intent_v0</C>, field checks run
-        before asset id validation, so an intent with both a zero target price and a bad asset id fails
+        Each handler returns the first check that fails. In <C>create_intent_v0</C>, the escrow mint
+        extension check runs first, and field checks run before asset id validation, so an intent with both a zero target price and a bad asset id fails
         with <C>ZeroTargetPrice</C>. The order for <C>record_tick_v0</C> is on the{" "}
         <a href="/docs/guardrails#tick">guardrails</a> page.
       </p>

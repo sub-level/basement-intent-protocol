@@ -74,4 +74,18 @@ pub enum IntentError {
     InvalidCoinGeckoAssetId,
     #[msg("cg: intents must set min_pool_liquidity_usd_e2=0, max_top10_holder_bps=10000, reject_mint_authority=false, reject_freeze_authority=false")]
     CoinAssetGuardsNotNeutral,
+    #[msg("Only the program upgrade authority can initialize the protocol")]
+    UnauthorizedInitializer,
+    #[msg("Escrow mint has the Token-2022 TransferFeeConfig extension")]
+    MintTransferFeeNotSupported,
+    #[msg("Escrow mint has the Token-2022 TransferHook extension")]
+    MintTransferHookNotSupported,
+    #[msg("Escrow mint has the Token-2022 PermanentDelegate extension")]
+    MintPermanentDelegateNotSupported,
+    #[msg("Confirmation cooldown must be >= 10 seconds when more than 1 confirmation is required")]
+    CooldownTooShort,
+    #[msg("Confirmation cooldown must be <= 86400 seconds")]
+    CooldownTooLong,
+    #[msg("Spaced confirmations cannot all fit before the intent expires")]
+    CooldownExceedsExpiry,
 }

@@ -14,6 +14,8 @@ import {
 } from "@basement-protocol/attester";
 import {
   deriveProtocolConfigPda,
+  FLAG_FREEZE_AUTHORITY_ACTIVE,
+  FLAG_MINT_AUTHORITY_ACTIVE,
   hashAssetId,
   INTENT_STATUS_ARMED,
   INTENT_V0_STATUS_OFFSET,
@@ -24,10 +26,48 @@ import type { IntentVault } from "../../../target/types/intent_vault";
 export interface KeeperStepResult {
   intentPubkey: string;
   assetId?: string;
-  action: "skipped" | "tick_recorded" | "executed" | "failed";
+  action: "skipped" | "tick_recorded" | "miss_recorded" | "executed" | "failed";
   reason: string;
   txSignature?: string;
   snapshot?: MarketSnapshot;
+}
+
+/** The intent fields `record_tick_v0` checks a reading against. */
+type TickGuards = Pick<
+  Awaited<ReturnType<Program<IntentVault>["account"]["intentV0"]["fetch"]>>,
+  | "triggerCondition"
+  | "targetPriceE8"
+  | "minPoolLiquidityUsdE2"
+  | "maxTop10HolderBps"
+  | "rejectMintAuthority"
+  | "rejectFreezeAuthority"
+>;
+
+/**
+ * Returns why `record_tick_v0` would count `snapshot` as a miss (the first failing guard or the
+ * trigger, in the program's order), or `null` when it is a hit.
+ */
+export function tickMissReason(intent: TickGuards, snapshot: MarketSnapshot): string | null {
+  if (snapshot.poolLiquidityUsdE2.lt(intent.minPoolLiquidityUsdE2)) {
+    return "InsufficientPoolLiquidity";
+  }
+  if (snapshot.top10HolderBps > intent.maxTop10HolderBps) {
+    return "HolderConcentrationTooHigh";
+  }
+  if (intent.rejectMintAuthority && (snapshot.securityFlags & FLAG_MINT_AUTHORITY_ACTIVE) !== 0) {
+    return "MintAuthorityActive";
+  }
+  if (
+    intent.rejectFreezeAuthority &&
+    (snapshot.securityFlags & FLAG_FREEZE_AUTHORITY_ACTIVE) !== 0
+  ) {
+    return "FreezeAuthorityActive";
+  }
+  const conditionMet =
+    "priceAtOrBelow" in intent.triggerCondition
+      ? snapshot.priceE8.lte(intent.targetPriceE8)
+      : snapshot.priceE8.gte(intent.targetPriceE8);
+  return conditionMet ? null : "TriggerConditionNotMet";
 }
 
 export interface KeeperContext {
@@ -112,31 +152,31 @@ export async function evaluateAndStepIntent(
     };
   }
 
-  // Respect cooldown before spending RPC/compute on another tick.
-  const lastTs = Number(intent.lastAttestationTs.toString());
-  const cooldown = Number(intent.confirmationCooldownSecs.toString());
-  if (intent.confirmations > 0 && nowSecs - lastTs < cooldown) {
-    return {
-      ...base,
-      action: "skipped",
-      reason: `Waiting for confirmation cooldown (${cooldown - (nowSecs - lastTs)}s left)`,
-    };
-  }
-
   const snapshot = await coingecko.fetchSnapshotByAssetId(assetId);
   if (snapshot.assetId !== assetId) {
     return { ...base, action: "failed", reason: `Resolved ${snapshot.assetId}, expected ${assetId}` };
   }
 
-  const conditionMet =
-    "priceAtOrBelow" in intent.triggerCondition
-      ? snapshot.priceE8.lte(intent.targetPriceE8)
-      : snapshot.priceE8.gte(intent.targetPriceE8);
-  if (!conditionMet) {
+  const missReason = tickMissReason(intent, snapshot);
+  if (missReason !== null && intent.confirmations === 0) {
+    // Nothing to reset: a miss would only cost a transaction.
     return {
       ...base,
       action: "skipped",
-      reason: `Price $${snapshot.priceUsd} has not crossed target`,
+      reason: `${missReason} at $${snapshot.priceUsd}; no confirmations to reset`,
+      snapshot,
+    };
+  }
+
+  // A hit after the first confirmation must respect the cooldown. A miss is never delayed: it
+  // resets the count onchain so separated hits cannot add up to a trigger.
+  const lastTs = Number(intent.lastAttestationTs.toString());
+  const cooldown = Number(intent.confirmationCooldownSecs.toString());
+  if (missReason === null && intent.confirmations > 0 && nowSecs - lastTs < cooldown) {
+    return {
+      ...base,
+      action: "skipped",
+      reason: `Waiting for confirmation cooldown (${cooldown - (nowSecs - lastTs)}s left)`,
       snapshot,
     };
   }
@@ -154,10 +194,20 @@ export async function evaluateAndStepIntent(
   const tx = new Transaction().add(bundle.ed25519Instruction, recordTickIx);
   const txSig = await provider.sendAndConfirm(tx, [keeperKeypair]);
 
+  if (missReason !== null) {
+    return {
+      ...base,
+      action: "miss_recorded",
+      reason: `${missReason} at $${snapshot.priceUsd}; reset ${intent.confirmations}/${intent.requiredConfirmations} confirmations to 0`,
+      txSignature: txSig,
+      snapshot,
+    };
+  }
+  const confirmations = Math.min(intent.confirmations + 1, intent.requiredConfirmations);
   return {
     ...base,
     action: "tick_recorded",
-    reason: `Recorded CoinGecko confirmation ${intent.confirmations + 1}/${intent.requiredConfirmations} at $${snapshot.priceUsd}`,
+    reason: `Recorded CoinGecko confirmation ${confirmations}/${intent.requiredConfirmations} at $${snapshot.priceUsd}`,
     txSignature: txSig,
     snapshot,
   };

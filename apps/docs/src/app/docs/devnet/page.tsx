@@ -43,12 +43,18 @@ export default function DevnetPage() {
           loader, and the protocol config account held 25 bps, 10 bps, 30 s, and not paused. Check the
           cluster yourself before you rely on this.
         </p>
+        <p>
+          That devnet build predates the upgrade-authority check on <C>initialize_protocol_v0</C>, the
+          miss reset in <C>record_tick_v0</C>, the Token-2022 extension checks, and the cooldown bounds.
+          They apply on devnet only after the program is redeployed.
+        </p>
       </Callout>
 
       <H2 id="tests">Tests</H2>
       <p>
-        The repo has Rust unit tests for asset id validation and a localnet suite in{" "}
-        <C>tests/intent_vault.ts</C> (8 cases) and <C>tests/security.ts</C> (3 cases). See the{" "}
+        The repo has Rust unit tests for asset id validation and confirmation counting, and a localnet
+        suite in <C>tests/intent_vault.ts</C> (10 cases) and <C>tests/security.ts</C> (10 cases). See
+        the{" "}
         <a href="/developers">quickstart</a> to run them.
       </p>
     </Page>

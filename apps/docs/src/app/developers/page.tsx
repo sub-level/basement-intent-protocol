@@ -47,13 +47,14 @@ RUSTUP_TOOLCHAIN=nightly-2025-02-03 anchor idl build -p intent_vault \\
       <Code
         lang="shell"
         code={`
-cargo test -p intent_vault          # Rust unit tests (asset id validation)
+cargo test -p intent_vault          # Rust unit tests (asset id validation, confirmation counting)
 anchor test --skip-build            # localnet suite: tests/intent_vault.ts, tests/security.ts
 `}
       />
       <p>
         <C>anchor test</C> runs <C>ts-mocha</C> on <C>tests/**/*.ts</C> as set in <C>Anchor.toml</C>.
-        Lint and format checks: <C>pnpm lint:rust</C> and <C>pnpm fmt:rust</C>.
+        <C>[test] upgradeable = true</C> loads the program with the provider wallet as upgrade
+        authority, which <C>initialize_protocol_v0</C> requires. Lint and format checks: <C>pnpm lint:rust</C> and <C>pnpm fmt:rust</C>.
       </p>
 
       <H2 id="devnet">Deploy and initialize on devnet</H2>
@@ -73,7 +74,10 @@ npx tsx scripts/devnet-init.ts
         head={["Env var", "Use"]}
         rows={[
           [<C key="e">SOLANA_RPC_URL</C>, "Devnet RPC. The script refuses a URL without \"devnet\" in it."],
-          [<C key="e">AUTHORITY_KEYPAIR_PATH</C>, "Keypair file of the protocol authority and rent payer"],
+          [
+            <C key="e">AUTHORITY_KEYPAIR_PATH</C>,
+            "Keypair file of the protocol authority and rent payer. Must be the program's upgrade authority",
+          ],
           [<C key="e">ATTESTER_KEYPAIR_PATH</C>, "Keypair file; only its public key is stored as attester"],
           [<C key="e">PROTOCOL_TREASURY_OWNER</C>, "Base58 owner of the treasury token accounts"],
         ]}
@@ -88,9 +92,10 @@ npx tsx scripts/devnet-init.ts
         ]}
       />
       <p>
-        The script checks that the program account is executable first. If the config already exists it
-        prints <C>already_initialized</C> and exits. It prints only public keys and the transaction
-        signature.
+        The script checks that the program account is executable and that the authority key is the
+        program&apos;s upgrade authority before it sends anything. If the config already exists, it
+        prints <C>already_initialized</C> only when the stored authority and attester equal the ones from
+        the env; any difference is an error. It prints only public keys and the transaction signature.
       </p>
 
       <Callout title="Keys">

@@ -1,4 +1,9 @@
 use anchor_lang::prelude::*;
+use anchor_spl::token_2022::spl_token_2022::extension::{
+    BaseStateWithExtensions, ExtensionType, StateWithExtensions,
+};
+use anchor_spl::token_2022::spl_token_2022::state::Mint as Token2022Mint;
+use anchor_spl::token_2022::Token2022;
 use anchor_spl::token_interface::{
     transfer_checked, Mint, TokenAccount, TokenInterface, TransferChecked,
 };
@@ -6,7 +11,8 @@ use anchor_spl::token_interface::{
 use crate::asset::{hash_asset_id, validate_asset_id, AssetKind};
 use crate::constants::{
     COIN_ASSET_MAX_TOP10_HOLDER_BPS, COIN_ASSET_MIN_POOL_LIQUIDITY_USD_E2, ESCROW_SEED,
-    INTENT_SEED, MAX_CONFIRMATIONS, MIN_CONFIRMATIONS, PROTOCOL_CONFIG_SEED,
+    INTENT_SEED, MAX_CONFIRMATIONS, MAX_CONFIRMATION_COOLDOWN_SECS, MIN_CONFIRMATIONS,
+    MIN_CONFIRMATION_COOLDOWN_SECS, PROTOCOL_CONFIG_SEED,
 };
 use crate::errors::IntentError;
 use crate::state::{IntentCreatedV0, IntentStatus, IntentV0, ProtocolConfigV0, TriggerCondition};
@@ -76,11 +82,41 @@ pub struct CreateIntentV0<'info> {
     pub system_program: Program<'info, System>,
 }
 
+/// Rejects Token-2022 escrow mints whose extensions break the escrow:
+/// - `TransferFeeConfig`: the escrow receives less than `max_spend_amount`, and withheld fees make
+///   `close_account` fail on execute and revoke.
+/// - `TransferHook`: the hook can be set after deposit, and this program passes no extra accounts,
+///   so every outgoing transfer (including revoke) would fail.
+/// - `PermanentDelegate`: the delegate can move escrowed tokens without the intent's signature.
+///
+/// Legacy SPL Token mints have no extensions.
+fn require_supported_escrow_mint(escrow_mint: &AccountInfo) -> Result<()> {
+    if *escrow_mint.owner != Token2022::id() {
+        return Ok(());
+    }
+    let mint_data = escrow_mint.try_borrow_data()?;
+    let mint_state = StateWithExtensions::<Token2022Mint>::unpack(&mint_data)?;
+    for extension in mint_state.get_extension_types()? {
+        match extension {
+            ExtensionType::TransferFeeConfig => {
+                return err!(IntentError::MintTransferFeeNotSupported)
+            }
+            ExtensionType::TransferHook => return err!(IntentError::MintTransferHookNotSupported),
+            ExtensionType::PermanentDelegate => {
+                return err!(IntentError::MintPermanentDelegateNotSupported)
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result<()> {
     require!(
         !ctx.accounts.protocol_config.paused,
         IntentError::ProtocolPaused
     );
+    require_supported_escrow_mint(&ctx.accounts.escrow_mint.to_account_info())?;
     require_keys_neq!(
         args.destination_owner,
         Pubkey::default(),
@@ -110,6 +146,18 @@ pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result
         IntentError::InvalidCooldown
     );
     require_gte!(
+        MAX_CONFIRMATION_COOLDOWN_SECS,
+        args.confirmation_cooldown_secs,
+        IntentError::CooldownTooLong
+    );
+    if args.required_confirmations > 1 {
+        require_gte!(
+            args.confirmation_cooldown_secs,
+            MIN_CONFIRMATION_COOLDOWN_SECS,
+            IntentError::CooldownTooShort
+        );
+    }
+    require_gte!(
         10_000u16,
         args.max_top10_holder_bps,
         IntentError::InvalidHolderBps
@@ -117,6 +165,25 @@ pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result
 
     let now = Clock::get()?.unix_timestamp;
     require_gt!(args.expires_at, now, IntentError::InvalidExpiry);
+
+    // The spaced confirmations must all fit before expiry, or the intent could never execute.
+    let lifetime_secs = args
+        .expires_at
+        .checked_sub(now)
+        .ok_or_else(|| error!(IntentError::MathOverflow))?;
+    let cooldown_gaps = args
+        .required_confirmations
+        .checked_sub(1)
+        .ok_or_else(|| error!(IntentError::MathOverflow))?;
+    let min_confirmation_span_secs = args
+        .confirmation_cooldown_secs
+        .checked_mul(i64::from(cooldown_gaps))
+        .ok_or_else(|| error!(IntentError::MathOverflow))?;
+    require_gt!(
+        lifetime_secs,
+        min_confirmation_span_secs,
+        IntentError::CooldownExceedsExpiry
+    );
 
     // `cg:` assets carry no DEX pool, holder, or authority data, so those guards must be off.
     if validate_asset_id(&args.asset_id)? == AssetKind::CoinGeckoCoin {

@@ -33,13 +33,20 @@ export default function InstructionsPage() {
     >
       <H2 id="initialize_protocol_v0">initialize_protocol_v0</H2>
       <p>
-        Creates the global <C>ProtocolConfigV0</C> once. The signer becomes the authority.{" "}
-        <C>paused</C> starts false. Discriminator <C>[145,172,153,142,221,15,106,230]</C>.
+        Creates the global <C>ProtocolConfigV0</C> once. Only the program&apos;s upgrade authority can
+        sign it, so nobody can initialize first between deploy and setup. The signer becomes the
+        authority. <C>paused</C> starts false. Discriminator <C>[145,172,153,142,221,15,106,230]</C>.
       </p>
       <Accounts
         rows={[
-          ["authority", "w, s", "Payer; stored as authority"],
+          ["authority", "w, s", "Payer; stored as authority; must be the upgrade authority (UnauthorizedInitializer)"],
           ["protocol_config", "w", "init, PDA [\"protocol_config\"]"],
+          ["program", "", "This program; its programdata address must equal program_data"],
+          [
+            "program_data",
+            "",
+            "ProgramData of this program (PDA [program_id] of BPFLoaderUpgradeab1e11111111111111111111111)",
+          ],
           ["system_program", "", "System program"],
         ]}
       />
@@ -92,7 +99,11 @@ export default function InstructionsPage() {
         rows={[
           ["owner", "w, s", "Pays rent; stored as owner"],
           ["protocol_config", "", "PDA [\"protocol_config\"]"],
-          ["escrow_mint", "", "SPL or Token-2022 mint"],
+          [
+            "escrow_mint",
+            "",
+            "SPL or Token-2022 mint; Token-2022 transfer fee, transfer hook, and permanent delegate extensions are rejected",
+          ],
           ["owner_token_account", "w", "mint = escrow_mint, authority = owner"],
           ["intent", "w", "init, PDA [\"intent\", owner, intent_id LE]"],
           ["escrow_token_account", "w", "init, PDA [\"escrow\", intent], mint = escrow_mint, authority = intent"],
@@ -117,7 +128,11 @@ export default function InstructionsPage() {
           ["min_spend_amount", "u64", "Above 0 and at most max_spend_amount"],
           ["max_spend_amount", "u64", "Above 0; this amount is escrowed"],
           ["required_confirmations", "u8", "1 to 5"],
-          ["confirmation_cooldown_secs", "i64", "0 or more"],
+          [
+            "confirmation_cooldown_secs",
+            "i64",
+            "0 to 86400; at least 10 when required_confirmations > 1; cooldown x (required_confirmations - 1) shorter than the time until expires_at",
+          ],
           ["expires_at", "i64", "After the current cluster time"],
         ]}
       />
@@ -132,8 +147,11 @@ export default function InstructionsPage() {
       <H2 id="record_tick_v0">record_tick_v0</H2>
       <p>
         Records one signed market reading. The instruction directly before it in the same transaction
-        must be the Ed25519 signature check over the 141 byte message. Emits{" "}
-        <C>IntentTickRecordedV0</C>. Discriminator <C>[66,146,176,176,194,212,72,36]</C>.
+        must be the Ed25519 signature check over the 141 byte message. A reading that meets the trigger
+        and every market guard adds a confirmation (up to <C>required_confirmations</C>) and emits{" "}
+        <C>IntentTickRecordedV0</C>. A reading that misses resets <C>confirmations</C> to 0, stores its
+        timestamp and price, and emits <C>IntentTickMissedV0</C>. Discriminator{" "}
+        <C>[66,146,176,176,194,212,72,36]</C>.
       </p>
       <Accounts
         rows={[

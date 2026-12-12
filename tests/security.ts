@@ -2,20 +2,31 @@ import * as anchor from "@coral-xyz/anchor";
 import { BN, Program } from "@coral-xyz/anchor";
 import {
   createAssociatedTokenAccount,
+  createInitializeMint2Instruction,
+  createInitializePermanentDelegateInstruction,
+  createInitializeTransferFeeConfigInstruction,
+  createInitializeTransferHookInstruction,
   createMint,
+  ExtensionType,
   getAccount,
+  getMintLen,
   mintTo,
+  TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
 import {
   Keypair,
   PublicKey,
+  SystemProgram,
   SYSVAR_INSTRUCTIONS_PUBKEY,
   Transaction,
+  TransactionInstruction,
 } from "@solana/web3.js";
 import { expect } from "chai";
 
 import { IntentVault } from "../target/types/intent_vault";
+import type { CoinGeckoAttesterClient, MarketSnapshot } from "../packages/attester/src";
+import { evaluateAndStepIntent } from "../packages/keeper/src";
 import {
   buildEd25519AttestationIx,
   deriveEscrowPda,
@@ -30,16 +41,21 @@ async function expectFailure(
   promise: Promise<unknown>,
   expectedSubstr?: string
 ): Promise<void> {
+  let succeeded = false;
   try {
     await promise;
-    expect.fail(
-      `Expected failure${expectedSubstr ? ` containing ${expectedSubstr}` : ""}, but transaction succeeded`
-    );
+    succeeded = true;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     if (expectedSubstr) {
       expect(message).to.include(expectedSubstr);
     }
+  }
+  // Outside the try: the "succeeded" failure must not be caught and matched against the substring.
+  if (succeeded) {
+    expect.fail(
+      `Expected failure${expectedSubstr ? ` containing ${expectedSubstr}` : ""}, but transaction succeeded`
+    );
   }
 }
 
@@ -96,6 +112,51 @@ describe("intent_vault — adversarial security test suite", () => {
     throw new Error(`Cluster clock did not pass ${ts}`);
   }
 
+  interface ParsedEvent {
+    name: string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    data: any;
+  }
+
+  /** Reads the confirmed transaction logs and decodes every `emit!` event with the IDL coder. */
+  async function eventsOf(signature: string): Promise<ParsedEvent[]> {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const tx = await provider.connection.getTransaction(signature, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+      });
+      if (tx?.meta?.logMessages) {
+        const parser = new anchor.EventParser(program.programId, program.coder);
+        return Array.from(parser.parseLogs(tx.meta.logMessages));
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    throw new Error(`Transaction ${signature} not found at confirmed commitment`);
+  }
+
+  /** Signs `att` for `intent` with the configured attester and records it in one transaction. */
+  async function recordTick(
+    intent: PublicKey,
+    assetHash: Buffer,
+    att: MarketAttestationInput
+  ): Promise<string> {
+    const tickIx = await program.methods
+      .recordTickV0(att)
+      .accounts({
+        keeper: keeper.publicKey,
+        intent,
+        instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+      })
+      .instruction();
+    return provider.sendAndConfirm(
+      new Transaction().add(
+        buildEd25519AttestationIx(secAttester, program.programId, intent, assetHash, att),
+        tickIx
+      ),
+      [keeper]
+    );
+  }
+
   before(async () => {
     for (const kp of [attacker, keeper]) {
       const sig = await provider.connection.requestAirdrop(
@@ -118,7 +179,13 @@ describe("intent_vault — adversarial security test suite", () => {
           keeperFeeBps: 10,
           maxAttestationAgeSecs: new BN(30),
         })
-        .accounts({ authority: authority.publicKey })
+        .accounts({
+          authority: authority.publicKey,
+          programData: PublicKey.findProgramAddressSync(
+            [program.programId.toBuffer()],
+            new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111")
+          )[0],
+        })
         .rpc();
     } else {
       await program.methods
@@ -651,6 +718,516 @@ describe("intent_vault — adversarial security test suite", () => {
     for (let id = 200; id < nextId - 1; id++) {
       const [pda] = deriveIntentPda(authority.publicKey, new BN(id), program.programId);
       expect(await provider.connection.getAccountInfo(pda)).to.equal(null);
+    }
+  });
+  describe("Token-2022 escrow mints", () => {
+    const DECIMALS = 6;
+    const AMOUNT = 1_000_000; // 1.000000 tokens
+    let nextIntentId = 400;
+
+    /** Creates a Token-2022 mint with `extensions` initialized by `extensionIxs` before the mint. */
+    async function createToken2022Mint(
+      extensions: ExtensionType[],
+      extensionIxs: (mint: PublicKey) => TransactionInstruction[]
+    ): Promise<PublicKey> {
+      const mintKp = Keypair.generate();
+      const space = getMintLen(extensions);
+      const lamports = await provider.connection.getMinimumBalanceForRentExemption(space);
+      await provider.sendAndConfirm(
+        new Transaction().add(
+          SystemProgram.createAccount({
+            fromPubkey: authority.publicKey,
+            newAccountPubkey: mintKp.publicKey,
+            space,
+            lamports,
+            programId: TOKEN_2022_PROGRAM_ID,
+          }),
+          ...extensionIxs(mintKp.publicKey),
+          createInitializeMint2Instruction(
+            mintKp.publicKey,
+            DECIMALS,
+            authority.publicKey,
+            null,
+            TOKEN_2022_PROGRAM_ID
+          )
+        ),
+        [mintKp]
+      );
+      return mintKp.publicKey;
+    }
+
+    /** Owner token account for `t22Mint` holding exactly AMOUNT. */
+    async function fundedOwnerAccount(t22Mint: PublicKey): Promise<PublicKey> {
+      const ata = await createAssociatedTokenAccount(
+        provider.connection,
+        authority,
+        t22Mint,
+        authority.publicKey,
+        undefined,
+        TOKEN_2022_PROGRAM_ID
+      );
+      await mintTo(
+        provider.connection,
+        authority,
+        t22Mint,
+        ata,
+        authority,
+        AMOUNT,
+        [],
+        undefined,
+        TOKEN_2022_PROGRAM_ID
+      );
+      return ata;
+    }
+
+    async function createWith(t22Mint: PublicKey, ownerTokenAccount: PublicKey) {
+      const intentId = new BN(nextIntentId++);
+      const sig = await program.methods
+        .createIntentV0({
+          intentId,
+          destinationOwner: destinationOwner.publicKey,
+          assetId: "cg:bitcoin",
+          triggerCondition: { priceAtOrBelow: {} },
+          targetPriceE8: new BN("5000000000000"), // $50,000.00
+          minPoolLiquidityUsdE2: new BN(0),
+          maxTop10HolderBps: 10_000,
+          rejectMintAuthority: false,
+          rejectFreezeAuthority: false,
+          minSpendAmount: new BN(AMOUNT),
+          maxSpendAmount: new BN(AMOUNT),
+          requiredConfirmations: 1,
+          confirmationCooldownSecs: new BN(0),
+          expiresAt: new BN((await clusterNow()) + 3600),
+        })
+        .accounts({
+          owner: authority.publicKey,
+          escrowMint: t22Mint,
+          ownerTokenAccount,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+        })
+        .rpc();
+      const [intent] = deriveIntentPda(authority.publicKey, intentId, program.programId);
+      return { sig, intentId, intent };
+    }
+
+    it("rejects Token-2022 escrow mints with a transfer fee, transfer hook, or permanent delegate at create", async () => {
+      const cases: Array<{
+        name: string;
+        extension: ExtensionType;
+        ix: (mint: PublicKey) => TransactionInstruction;
+        err: string;
+      }> = [
+        {
+          name: "transfer fee",
+          extension: ExtensionType.TransferFeeConfig,
+          ix: (m) =>
+            createInitializeTransferFeeConfigInstruction(
+              m,
+              authority.publicKey,
+              authority.publicKey,
+              100, // 1.00%
+              BigInt(1_000_000),
+              TOKEN_2022_PROGRAM_ID
+            ),
+          err: "MintTransferFeeNotSupported",
+        },
+        {
+          name: "transfer hook",
+          extension: ExtensionType.TransferHook,
+          ix: (m) =>
+            createInitializeTransferHookInstruction(
+              m,
+              authority.publicKey,
+              Keypair.generate().publicKey,
+              TOKEN_2022_PROGRAM_ID
+            ),
+          err: "MintTransferHookNotSupported",
+        },
+        {
+          name: "permanent delegate",
+          extension: ExtensionType.PermanentDelegate,
+          ix: (m) =>
+            createInitializePermanentDelegateInstruction(
+              m,
+              attacker.publicKey,
+              TOKEN_2022_PROGRAM_ID
+            ),
+          err: "MintPermanentDelegateNotSupported",
+        },
+      ];
+
+      for (const c of cases) {
+        const t22Mint = await createToken2022Mint([c.extension], (m) => [c.ix(m)]);
+        const ownerTokenAccount = await fundedOwnerAccount(t22Mint);
+        const intentId = new BN(nextIntentId);
+        await expectFailure(createWith(t22Mint, ownerTokenAccount), c.err);
+        nextIntentId++;
+        // Nothing was created and nothing left the owner.
+        const [intent] = deriveIntentPda(authority.publicKey, intentId, program.programId);
+        const [escrow] = deriveEscrowPda(intent, program.programId);
+        expect(await provider.connection.getAccountInfo(intent), c.name).to.equal(null);
+        expect(await provider.connection.getAccountInfo(escrow), c.name).to.equal(null);
+        const ownerAccount = await getAccount(
+          provider.connection,
+          ownerTokenAccount,
+          undefined,
+          TOKEN_2022_PROGRAM_ID
+        );
+        expect(ownerAccount.amount.toString(), c.name).to.equal(AMOUNT.toString());
+      }
+    });
+
+    it("escrows and refunds a plain Token-2022 mint end to end (create -> revoke)", async () => {
+      const t22Mint = await createToken2022Mint([], () => []);
+      const ownerTokenAccount = await fundedOwnerAccount(t22Mint);
+      const { intent } = await createWith(t22Mint, ownerTokenAccount);
+      const [escrow] = deriveEscrowPda(intent, program.programId);
+
+      const stored = await program.account.intentV0.fetch(intent);
+      expect(stored.escrowMint.toBase58()).to.equal(t22Mint.toBase58());
+      expect(stored.maxSpendAmount.toString()).to.equal(AMOUNT.toString());
+      const escrowInfo = await provider.connection.getAccountInfo(escrow);
+      expect(escrowInfo?.owner.toBase58()).to.equal(TOKEN_2022_PROGRAM_ID.toBase58());
+      const escrowAccount = await getAccount(
+        provider.connection,
+        escrow,
+        undefined,
+        TOKEN_2022_PROGRAM_ID
+      );
+      expect(escrowAccount.amount.toString()).to.equal(AMOUNT.toString());
+      expect(escrowAccount.owner.toBase58()).to.equal(intent.toBase58());
+      expect(
+        (
+          await getAccount(provider.connection, ownerTokenAccount, undefined, TOKEN_2022_PROGRAM_ID)
+        ).amount.toString()
+      ).to.equal("0");
+
+      await program.methods
+        .revokeIntentV0()
+        .accounts({
+          owner: authority.publicKey,
+          intent,
+          escrowMint: t22Mint,
+          ownerTokenAccount,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+        })
+        .rpc();
+      expect(await provider.connection.getAccountInfo(intent)).to.equal(null);
+      expect(await provider.connection.getAccountInfo(escrow)).to.equal(null);
+      expect(
+        (
+          await getAccount(provider.connection, ownerTokenAccount, undefined, TOKEN_2022_PROGRAM_ID)
+        ).amount.toString()
+      ).to.equal(AMOUNT.toString());
+    });
+  });
+
+  describe("confirmation counting", () => {
+    // JUP mint: sol: asset with pool/holder guards on.
+    const assetId = "sol:JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+    const assetHash = hashAssetId(assetId);
+    const hit = (ts: number): MarketAttestationInput => ({
+      priceE8: new BN("9500000000"), // $95 <= $100 target
+      poolLiquidityUsdE2: new BN(50_000_000), // $500k >= $100k floor
+      top10HolderBps: 1500,
+      securityFlags: 0,
+      timestamp: new BN(ts),
+    });
+
+    async function createGuarded(
+      intentId: BN,
+      requiredConfirmations: number,
+      confirmationCooldownSecs: number
+    ): Promise<{ intent: PublicKey; createdAt: number }> {
+      const sig = await program.methods
+        .createIntentV0({
+          intentId,
+          destinationOwner: destinationOwner.publicKey,
+          assetId,
+          triggerCondition: { priceAtOrBelow: {} },
+          targetPriceE8: new BN("10000000000"), // $100
+          minPoolLiquidityUsdE2: new BN(10_000_000), // $100k
+          maxTop10HolderBps: 5000,
+          rejectMintAuthority: true,
+          rejectFreezeAuthority: true,
+          minSpendAmount: new BN(1_000_000),
+          maxSpendAmount: new BN(1_000_000),
+          requiredConfirmations,
+          confirmationCooldownSecs: new BN(confirmationCooldownSecs),
+          expiresAt: new BN((await clusterNow()) + 3600),
+        })
+        .accounts({
+          owner: authority.publicKey,
+          escrowMint: mint,
+          ownerTokenAccount: ownerAta,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .rpc();
+      const [intent] = deriveIntentPda(authority.publicKey, intentId, program.programId);
+      return { intent, createdAt: await blockTimeOf(sig) };
+    }
+
+    const revoke = (intent: PublicKey) =>
+      program.methods
+        .revokeIntentV0()
+        .accounts({
+          owner: authority.publicKey,
+          intent,
+          escrowMint: mint,
+          ownerTokenAccount: ownerAta,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .rpc();
+
+    const execute = (intent: PublicKey) =>
+      program.methods
+        .executeIntentV0({ spendAmount: new BN(1_000_000) })
+        .accounts({
+          keeper: keeper.publicKey,
+          owner: authority.publicKey,
+          intent,
+          escrowMint: mint,
+          destinationTokenAccount: destAta,
+          ownerTokenAccount: ownerAta,
+          treasuryTokenAccount: treasuryAta,
+          keeperTokenAccount: keeperAta,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .signers([keeper])
+        .rpc();
+
+    it("a signed miss between two hits resets confirmations (hit, miss, hit with required=2 ends at 1), and a guard-failing tick resets too", async () => {
+      const { intent, createdAt } = await createGuarded(new BN(501), 2, 10);
+      const t = Math.max(await clusterNow(), createdAt + 1);
+
+      // Hit 1.
+      await recordTick(intent, assetHash, hit(t));
+      let stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(1);
+
+      // Miss: $105 > $100 target. Accepted (no cooldown applies to a miss) and resets to 0.
+      const missAtt = { ...hit(t + 1), priceE8: new BN("10500000000") };
+      const missSig = await recordTick(intent, assetHash, missAtt);
+      stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(0);
+      expect(stored.lastAttestationTs.toString()).to.equal((t + 1).toString());
+      expect(stored.lastAttestedPriceE8.toString()).to.equal("10500000000");
+      const missEvents = await eventsOf(missSig);
+      expect(missEvents.length).to.equal(1);
+      expect(missEvents[0].name).to.equal("intentTickMissedV0");
+      expect(missEvents[0].data.reason).to.deep.equal({ triggerConditionNotMet: {} });
+      expect(missEvents[0].data.previousConfirmations).to.equal(1);
+
+      // Hit 2 starts a new run at 1 (no cooldown: the count was 0).
+      await recordTick(intent, assetHash, hit(t + 2));
+      stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(1);
+      expect(stored.lastAttestationTs.toString()).to.equal((t + 2).toString());
+
+      await expectFailure(execute(intent), "InsufficientConfirmations");
+
+      // A tick that meets the price but fails the liquidity guard ($50k < $100k) also resets.
+      const guardSig = await recordTick(intent, assetHash, {
+        ...hit(t + 3),
+        poolLiquidityUsdE2: new BN(5_000_000),
+      });
+      stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(0);
+      expect(stored.lastAttestationTs.toString()).to.equal((t + 3).toString());
+      const guardEvents = await eventsOf(guardSig);
+      expect(guardEvents[0].name).to.equal("intentTickMissedV0");
+      expect(guardEvents[0].data.reason).to.deep.equal({ insufficientPoolLiquidity: {} });
+      expect(guardEvents[0].data.previousConfirmations).to.equal(1);
+
+      // A hit, then a tick with the freeze authority active, also resets.
+      await recordTick(intent, assetHash, hit(t + 4));
+      expect((await program.account.intentV0.fetch(intent)).confirmations).to.equal(1);
+      const flagSig = await recordTick(intent, assetHash, {
+        ...hit(t + 5),
+        securityFlags: 0b10, // FLAG_FREEZE_AUTHORITY_ACTIVE
+      });
+      expect((await program.account.intentV0.fetch(intent)).confirmations).to.equal(0);
+      expect((await eventsOf(flagSig))[0].data.reason).to.deep.equal({
+        freezeAuthorityActive: {},
+      });
+
+      await revoke(intent);
+      expect(await provider.connection.getAccountInfo(intent)).to.equal(null);
+    });
+
+    it("keeper submits a signed miss to reset confirmations > 0, and skips a miss when confirmations == 0", async () => {
+      const { intent, createdAt } = await createGuarded(new BN(503), 2, 10);
+      const t = Math.max(await clusterNow(), createdAt + 1);
+      await recordTick(intent, assetHash, hit(t));
+      expect((await program.account.intentV0.fetch(intent)).confirmations).to.equal(1);
+
+      // CoinGecko is the only stub: it reports $105 against the $100 at-or-below target.
+      let observedAtSecs = t + 1;
+      const missSnapshot = (): MarketSnapshot => ({
+        assetId,
+        symbol: "JUP",
+        name: "Jupiter",
+        priceUsd: 105,
+        priceE8: new BN("10500000000"),
+        poolLiquidityUsd: 500_000,
+        poolLiquidityUsdE2: new BN(50_000_000),
+        volume24hUsd: 0,
+        top10HolderBps: 1500,
+        mintAuthorityActive: false,
+        freezeAuthorityActive: false,
+        securityFlags: 0,
+        gtScore: null,
+        observedAtSecs,
+        source: "coingecko_onchain_solana",
+      });
+      const coingecko = {
+        fetchSnapshotByAssetId: async (id: string) => {
+          expect(id).to.equal(assetId);
+          return missSnapshot();
+        },
+      } as unknown as CoinGeckoAttesterClient;
+      const ctx = {
+        provider,
+        program,
+        coingecko,
+        attesterKeypair: secAttester,
+        keeperKeypair: keeper,
+        intentPubkey: intent,
+      };
+
+      // confirmations == 1: the keeper records the miss (within the cooldown) and resets to 0.
+      const reset = await evaluateAndStepIntent(ctx);
+      expect(reset.action).to.equal("miss_recorded");
+      expect(reset.reason).to.equal(
+        "TriggerConditionNotMet at $105; reset 1/2 confirmations to 0"
+      );
+      let stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(0);
+      expect(stored.lastAttestationTs.toString()).to.equal((t + 1).toString());
+      const events = await eventsOf(reset.txSignature!);
+      expect(events[0].name).to.equal("intentTickMissedV0");
+      expect(events[0].data.previousConfirmations).to.equal(1);
+
+      // confirmations == 0: another miss sends nothing.
+      observedAtSecs = t + 2;
+      const skipped = await evaluateAndStepIntent(ctx);
+      expect(skipped.action).to.equal("skipped");
+      expect(skipped.txSignature).to.equal(undefined);
+      expect(skipped.reason).to.equal(
+        "TriggerConditionNotMet at $105; no confirmations to reset"
+      );
+      stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(0);
+      expect(stored.lastAttestationTs.toString()).to.equal((t + 1).toString());
+
+      await revoke(intent);
+    });
+
+    it("saturates confirmations at required_confirmations instead of counting past it", async () => {
+      const { intent, createdAt } = await createGuarded(new BN(502), 1, 0);
+      const t = Math.max(await clusterNow(), createdAt + 1);
+      for (let i = 0; i < 3; i++) {
+        const sig = await recordTick(intent, assetHash, hit(t + i));
+        const stored = await program.account.intentV0.fetch(intent);
+        expect(stored.confirmations).to.equal(1);
+        const events = await eventsOf(sig);
+        expect(events[0].name).to.equal("intentTickRecordedV0");
+        expect(events[0].data.confirmations).to.equal(1);
+        expect(events[0].data.requiredConfirmations).to.equal(1);
+      }
+      await revoke(intent);
+    });
+  });
+
+  it("bounds confirmation_cooldown_secs at create (CooldownTooShort, CooldownTooLong, CooldownExceedsExpiry)", async () => {
+    let nextId = 600;
+    const now = await clusterNow();
+    const createArgs = (over: {
+      requiredConfirmations: number;
+      confirmationCooldownSecs: number;
+      lifetimeSecs: number;
+    }) => ({
+      intentId: new BN(nextId++),
+      destinationOwner: destinationOwner.publicKey,
+      assetId: "cg:bitcoin",
+      triggerCondition: { priceAtOrBelow: {} },
+      targetPriceE8: new BN("5000000000000"), // $50,000.00
+      minPoolLiquidityUsdE2: new BN(0),
+      maxTop10HolderBps: 10_000,
+      rejectMintAuthority: false,
+      rejectFreezeAuthority: false,
+      minSpendAmount: new BN(1_000_000),
+      maxSpendAmount: new BN(1_000_000),
+      requiredConfirmations: over.requiredConfirmations,
+      confirmationCooldownSecs: new BN(over.confirmationCooldownSecs),
+      expiresAt: new BN(now + over.lifetimeSecs),
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const create = (args: any) =>
+      program.methods
+        .createIntentV0(args)
+        .accounts({
+          owner: authority.publicKey,
+          escrowMint: mint,
+          ownerTokenAccount: ownerAta,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .rpc();
+
+    const rejected: Array<{
+      requiredConfirmations: number;
+      confirmationCooldownSecs: number;
+      lifetimeSecs: number;
+      err: string;
+    }> = [
+      // Below the 10 s minimum when more than one confirmation is required.
+      { requiredConfirmations: 2, confirmationCooldownSecs: 0, lifetimeSecs: 3600, err: "CooldownTooShort" },
+      { requiredConfirmations: 2, confirmationCooldownSecs: 9, lifetimeSecs: 3600, err: "CooldownTooShort" },
+      { requiredConfirmations: 5, confirmationCooldownSecs: 1, lifetimeSecs: 3600, err: "CooldownTooShort" },
+      // Above the 86_400 s maximum, for any confirmation count.
+      { requiredConfirmations: 1, confirmationCooldownSecs: 86_401, lifetimeSecs: 3600, err: "CooldownTooLong" },
+      { requiredConfirmations: 2, confirmationCooldownSecs: 86_401, lifetimeSecs: 400_000, err: "CooldownTooLong" },
+      // 4 gaps x 1000 s = 4000 s cannot fit in a 3600 s lifetime.
+      { requiredConfirmations: 5, confirmationCooldownSecs: 1000, lifetimeSecs: 3600, err: "CooldownExceedsExpiry" },
+      // 1 gap x 3600 s: the last confirmation would land at or after expiry.
+      { requiredConfirmations: 2, confirmationCooldownSecs: 3600, lifetimeSecs: 3600, err: "CooldownExceedsExpiry" },
+    ];
+    const firstRejectedId = nextId;
+    for (const c of rejected) {
+      await expectFailure(create(createArgs(c)), c.err);
+    }
+    for (let id = firstRejectedId; id < nextId; id++) {
+      const [pda] = deriveIntentPda(authority.publicKey, new BN(id), program.programId);
+      expect(await provider.connection.getAccountInfo(pda)).to.equal(null);
+    }
+
+    // Accepted boundaries: the 10 s minimum, the downstream app's required=2 / cooldown=15,
+    // required=1 with no cooldown, and the 86_400 s maximum with room before expiry.
+    const accepted = [
+      { requiredConfirmations: 2, confirmationCooldownSecs: 10, lifetimeSecs: 3600 },
+      { requiredConfirmations: 2, confirmationCooldownSecs: 15, lifetimeSecs: 3600 },
+      { requiredConfirmations: 1, confirmationCooldownSecs: 0, lifetimeSecs: 3600 },
+      { requiredConfirmations: 2, confirmationCooldownSecs: 86_400, lifetimeSecs: 90_000 },
+    ];
+    for (const c of accepted) {
+      const args = createArgs(c);
+      await create(args);
+      const [pda] = deriveIntentPda(authority.publicKey, args.intentId, program.programId);
+      const stored = await program.account.intentV0.fetch(pda);
+      expect(stored.requiredConfirmations).to.equal(c.requiredConfirmations);
+      expect(stored.confirmationCooldownSecs.toString()).to.equal(
+        c.confirmationCooldownSecs.toString()
+      );
+      await program.methods
+        .revokeIntentV0()
+        .accounts({
+          owner: authority.publicKey,
+          intent: pda,
+          escrowMint: mint,
+          ownerTokenAccount: ownerAta,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .rpc();
     }
   });
 });

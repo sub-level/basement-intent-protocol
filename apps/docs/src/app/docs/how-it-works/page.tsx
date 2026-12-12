@@ -30,7 +30,7 @@ export default function HowItWorksPage() {
         </Step>
         <Step title="Signed attestation">
           <p>
-            When the price meets the trigger, the attester key signs a 141 byte message with Ed25519.
+            The attester key signs a 141 byte message with Ed25519.
             The message binds the price, pool liquidity, top 10 holder share, security flags, and
             timestamp to this program and this exact intent. See{" "}
             <a href="/developers/attestation">attestation format</a>.
@@ -42,16 +42,20 @@ export default function HowItWorksPage() {
             <C>record_tick_v0</C>. The program verifies the signature and runs every{" "}
             <a href="/docs/guardrails">guardrail</a>. The reading&apos;s timestamp must be strictly after{" "}
             <C>last_attestation_ts</C>: the intent&apos;s creation time for the first reading, the
-            previous reading after that. If all checks pass, it adds one confirmation and stores the
-            reading&apos;s timestamp and price. If any fails, the whole transaction fails and nothing
-            changes.
+            previous reading after that. If the signature, freshness, or replay check fails, the whole
+            transaction fails and nothing changes. If the reading is genuine but misses the trigger or
+            a market guard, it is a miss: the count goes back to 0, the timestamp and price are stored,
+            and the program emits <C>IntentTickMissedV0</C>. If it meets everything, it adds one
+            confirmation (up to <C>required_confirmations</C>) and stores the timestamp and price.
           </p>
         </Step>
         <Step title="Wait, then confirm again">
           <p>
-            An intent needs <C>required_confirmations</C> readings (1 to 5). Each one after the first
-            must be at least <C>confirmation_cooldown_secs</C> after the previous one. If the gap is
-            longer than the larger of 10 times the cooldown or 60 seconds, the count restarts at 1.
+            An intent needs <C>required_confirmations</C> readings in a row that meet the trigger (1 to
+            5). Each one after the first must be at least <C>confirmation_cooldown_secs</C> after the
+            previous one (at least 10 s when more than one is required, at most 1 day). If the gap is
+            longer than the larger of 10 times the cooldown or 60 seconds, the count restarts at 1. A
+            miss in between restarts it at 0.
           </p>
         </Step>
         <Step title="Execute">
@@ -119,6 +123,7 @@ export default function HowItWorksPage() {
         </li>
         <li>
           <strong>Authority</strong> signs <C>initialize_protocol_v0</C> and <C>update_protocol_v0</C>.
+          Only the program&apos;s upgrade authority can sign <C>initialize_protocol_v0</C>.
         </li>
       </ul>
     </Page>

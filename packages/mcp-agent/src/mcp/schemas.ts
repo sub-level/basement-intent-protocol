@@ -41,7 +41,9 @@ export const createIntentShape = {
   confirmation_cooldown_secs: z
     .number()
     .int()
-    .describe("Minimum seconds between confirmations (>= 0)"),
+    .describe(
+      "Minimum seconds between confirmations: 0 to 86400, at least 10 when required_confirmations > 1, and cooldown x (required_confirmations - 1) must be shorter than the intent lifetime"
+    ),
   expires_at: z
     .number()
     .int()

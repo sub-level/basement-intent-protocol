@@ -47,6 +47,12 @@ import type {
 /** Bounds on `required_confirmations`, mirroring `MIN_CONFIRMATIONS` / `MAX_CONFIRMATIONS` onchain. */
 export const MIN_CONFIRMATIONS = 1;
 export const MAX_CONFIRMATIONS = 5;
+/**
+ * Bounds on `confirmation_cooldown_secs`, mirroring `MIN_CONFIRMATION_COOLDOWN_SECS` (10 s, only
+ * when more than 1 confirmation is required) and `MAX_CONFIRMATION_COOLDOWN_SECS` (1 day) onchain.
+ */
+export const MIN_CONFIRMATION_COOLDOWN_SECS = 10;
+export const MAX_CONFIRMATION_COOLDOWN_SECS = 86_400;
 /** `max_top10_holder_bps` ceiling: 10_000 bps = 100.00% (no cap). */
 export const MAX_TOP10_HOLDER_BPS = 10_000;
 
@@ -297,6 +303,18 @@ export function validateCreateIntentInput(input: CreateIntentInput, nowSecs: num
   if (input.confirmation_cooldown_secs < 0) {
     throw new ToolRefusal("InvalidCooldown", "confirmation_cooldown_secs cannot be negative");
   }
+  if (input.confirmation_cooldown_secs > MAX_CONFIRMATION_COOLDOWN_SECS) {
+    throw new ToolRefusal(
+      "CooldownTooLong",
+      `confirmation_cooldown_secs must be <= ${MAX_CONFIRMATION_COOLDOWN_SECS}`
+    );
+  }
+  if (input.required_confirmations > 1 && input.confirmation_cooldown_secs < MIN_CONFIRMATION_COOLDOWN_SECS) {
+    throw new ToolRefusal(
+      "CooldownTooShort",
+      `confirmation_cooldown_secs must be >= ${MIN_CONFIRMATION_COOLDOWN_SECS} when required_confirmations > 1`
+    );
+  }
 
   const isCoin = asset.kind === "cg";
   const maxTop10HolderBps =
@@ -315,6 +333,16 @@ export function validateCreateIntentInput(input: CreateIntentInput, nowSecs: num
   }
   if (expiresAt > I64_MAX) {
     throw new ToolRefusal("InvalidExpiry", "expires_at overflows i64");
+  }
+  // Every spaced confirmation must fit before expiry, or the intent could never execute. The
+  // program checks this against the cluster clock at create.
+  const minConfirmationSpanSecs =
+    BigInt(input.confirmation_cooldown_secs) * BigInt(input.required_confirmations - 1);
+  if (expiresAt - BigInt(nowSecs) <= minConfirmationSpanSecs) {
+    throw new ToolRefusal(
+      "CooldownExceedsExpiry",
+      `confirmation_cooldown_secs x (required_confirmations - 1) = ${minConfirmationSpanSecs}s must be shorter than the intent lifetime`
+    );
   }
 
   const minPoolLiquidityUsdE2 =

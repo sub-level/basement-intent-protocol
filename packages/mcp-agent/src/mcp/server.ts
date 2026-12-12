@@ -117,7 +117,7 @@ export function createBasementMcpServer(deps: ToolDeps, secrets: readonly string
       title: "Prepare create intent",
       description:
         "Builds an unsigned create_intent_v0 transaction that escrows max_spend of escrow_mint and arms a CoinGecko-gated intent. " +
-        "Applies the program's checks first and refuses with its error names (InvalidPubkey, ZeroTargetPrice, ZeroSpendAmount, InvalidSpendBounds, InvalidRequiredConfirmations, InvalidCooldown, InvalidHolderBps, InvalidExpiry, CoinAssetGuardsNotNeutral, ProtocolPaused, asset id errors), " +
+        "Applies the program's checks first and refuses with its error names (InvalidPubkey, ZeroTargetPrice, ZeroSpendAmount, InvalidSpendBounds, InvalidRequiredConfirmations, InvalidCooldown, CooldownTooShort, CooldownTooLong, CooldownExceedsExpiry, InvalidHolderBps, InvalidExpiry, CoinAssetGuardsNotNeutral, ProtocolPaused, asset id errors), " +
         "plus server checks (MalformedPublicKey, InvalidDecimalAmount, ExcessDecimalPrecision, AmountExceedsU64, InvalidExpiryInput, ProtocolConfigNotFound, EscrowMintNotFound, UnsupportedTokenProgram, OwnerTokenAccountNotFound, OwnerTokenAccountMismatch, InsufficientOwnerBalance, IntentIdInUse). " +
         "Returns transaction_base64, the intent PDA, and a plain summary. " +
         NON_CUSTODIAL_NOTE,

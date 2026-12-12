@@ -35,6 +35,14 @@ pub const MAX_CONFIRMATIONS: u8 = 5;
 pub const MAX_CONFIRMATION_WINDOW_MULTIPLIER: i64 = 10;
 pub const MIN_CONFIRMATION_WINDOW_SECS: i64 = 60;
 
+/// Minimum `confirmation_cooldown_secs` (seconds) when `required_confirmations > 1`: readings closer
+/// than 10 s apart sample the same CoinGecko refresh, so they would not be independent confirmations.
+pub const MIN_CONFIRMATION_COOLDOWN_SECS: i64 = 10;
+
+/// Maximum `confirmation_cooldown_secs` (86_400 s = 1 day). Bounds `cooldown * 10` (the stale
+/// window) far below `i64::MAX`.
+pub const MAX_CONFIRMATION_COOLDOWN_SECS: i64 = 86_400;
+
 /// Fixed serialized byte length of the signed Ed25519 attestation payload:
 /// 18 (domain) + 32 (program_id) + 32 (intent) + 32 (asset_id_hash)
 /// + 8 (price_e8) + 8 (pool_liquidity_usd_e2) + 2 (top10_holder_bps)

@@ -103,6 +103,29 @@ pub struct IntentCreatedV0 {
     pub expires_at: i64,
 }
 
+/// Why a validly signed, fresh attestation did not count as a confirmation.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TickMissReasonV0 {
+    InsufficientPoolLiquidity,
+    HolderConcentrationTooHigh,
+    MintAuthorityActive,
+    FreezeAuthorityActive,
+    TriggerConditionNotMet,
+}
+
+/// Emitted by `record_tick_v0` when a validly signed attestation misses the trigger or fails a
+/// guard. The intent's `confirmations` is reset to 0.
+#[event]
+pub struct IntentTickMissedV0 {
+    pub intent: Pubkey,
+    pub asset_id: String,
+    pub price_e8: u64,
+    pub attestation_ts: i64,
+    pub reason: TickMissReasonV0,
+    /// `confirmations` before this tick reset it to 0.
+    pub previous_confirmations: u8,
+}
+
 /// Emitted by `record_tick_v0` after a confirmation is recorded.
 #[event]
 pub struct IntentTickRecordedV0 {

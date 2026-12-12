@@ -23,15 +23,17 @@ const ATTACK_CASES: AttackCase[] = [
     id: "thin-pool",
     label: "Thin-Liquidity Rug ($10k Pool)",
     scenario: "Prompt-injected agent tries to execute on a token with $10k pool depth (< $250k min).",
-    errorCode: "IntentError::InsufficientPoolLiquidity",
-    enforcedIn: "record_tick_v0.rs — require_gte!(pool_liquidity_usd_e2, min_pool_liquidity_usd_e2)",
+    errorCode: "IntentError::InsufficientConfirmations",
+    enforcedIn:
+      "record_tick_v0.rs — pool_liquidity_usd_e2 < min_pool_liquidity_usd_e2 is a miss (IntentTickMissedV0, confirmations reset to 0), so execute_intent_v0 fails",
   },
   {
     id: "mint-auth",
     label: "Live Mint Authority Token",
     scenario: "Agent attempts to buy a Solana memecoin whose deployer can still mint infinite supply.",
-    errorCode: "IntentError::MintAuthorityActive",
-    enforcedIn: "record_tick_v0.rs — FLAG_MINT_AUTHORITY_ACTIVE check",
+    errorCode: "IntentError::InsufficientConfirmations",
+    enforcedIn:
+      "record_tick_v0.rs — FLAG_MINT_AUTHORITY_ACTIVE is a miss (IntentTickMissedV0, confirmations reset to 0), so execute_intent_v0 fails",
   },
   {
     id: "stale",

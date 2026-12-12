@@ -11,6 +11,7 @@ import {
   Keypair,
   PublicKey,
   sendAndConfirmTransaction,
+  SystemProgram,
   SYSVAR_INSTRUCTIONS_PUBKEY,
   Transaction,
   TransactionInstruction,
@@ -42,12 +43,17 @@ async function expectAnchorError(
   promise: Promise<unknown>,
   expectedCode: string
 ): Promise<void> {
+  let succeeded = false;
   try {
     await promise;
-    expect.fail(`Expected Anchor error ${expectedCode}, but transaction succeeded`);
+    succeeded = true;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     expect(message).to.include(expectedCode);
+  }
+  // Outside the try: the "succeeded" failure must not be caught and matched against the code.
+  if (succeeded) {
+    expect.fail(`Expected Anchor error ${expectedCode}, but transaction succeeded`);
   }
 }
 
@@ -238,6 +244,73 @@ describe("intent_vault — market-gated onchain intents", () => {
     return Math.max(await clusterNow(), createdAt + 1);
   }
 
+  /** A fresh attestation timestamp strictly after the intent's stored `last_attestation_ts`. */
+  async function freshTsAfterLast(intent: PublicKey): Promise<number> {
+    const stored = await program.account.intentV0.fetch(intent);
+    return Math.max(await clusterNow(), Number(stored.lastAttestationTs.toString()) + 1);
+  }
+
+  /** The program's ProgramData account (BPF upgradeable loader PDA of the program id). */
+  const [programData] = PublicKey.findProgramAddressSync(
+    [program.programId.toBuffer()],
+    new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111")
+  );
+
+  it("rejects initialize_protocol_v0 from a signer that is not the program upgrade authority", async () => {
+    // The local validator deploys the program upgradeable, with the provider wallet as upgrade
+    // authority. ProgramData layout: u32 tag (3) + u64 slot + u8 option (1) + 32-byte authority.
+    const programDataInfo = await provider.connection.getAccountInfo(programData);
+    expect(programDataInfo?.owner.toBase58()).to.equal(
+      "BPFLoaderUpgradeab1e11111111111111111111111"
+    );
+    expect(programDataInfo?.data.readUInt32LE(0)).to.equal(3);
+    expect(programDataInfo?.data[12]).to.equal(1);
+    expect(new PublicKey(programDataInfo!.data.subarray(13, 45)).toBase58()).to.equal(
+      authority.publicKey.toBase58()
+    );
+
+    const frontRunner = Keypair.generate();
+    const airdrop = await provider.connection.requestAirdrop(
+      frontRunner.publicKey,
+      anchor.web3.LAMPORTS_PER_SOL
+    );
+    await provider.connection.confirmTransaction(airdrop);
+
+    await expectAnchorError(
+      program.methods
+        .initializeProtocolV0({
+          treasuryTokenOwner: frontRunner.publicKey,
+          attester: frontRunner.publicKey,
+          protocolFeeBps: PROTOCOL_FEE_BPS,
+          keeperFeeBps: KEEPER_FEE_BPS,
+          maxAttestationAgeSecs: new BN(MAX_ATTESTATION_AGE_SECS),
+        })
+        .accounts({ authority: frontRunner.publicKey, programData })
+        .signers([frontRunner])
+        .rpc(),
+      "UnauthorizedInitializer"
+    );
+    // Nothing was created: the deployer can still initialize.
+    expect(await provider.connection.getAccountInfo(protocolConfigPda)).to.equal(null);
+
+    // A ProgramData that does not belong to this program is rejected by the `program` constraint.
+    await expectAnchorError(
+      program.methods
+        .initializeProtocolV0({
+          treasuryTokenOwner: frontRunner.publicKey,
+          attester: frontRunner.publicKey,
+          protocolFeeBps: PROTOCOL_FEE_BPS,
+          keeperFeeBps: KEEPER_FEE_BPS,
+          maxAttestationAgeSecs: new BN(MAX_ATTESTATION_AGE_SECS),
+        })
+        .accounts({ authority: frontRunner.publicKey, programData: SystemProgram.programId })
+        .signers([frontRunner])
+        .rpc(),
+      "AccountOwnedByWrongProgram"
+    );
+    expect(await provider.connection.getAccountInfo(protocolConfigPda)).to.equal(null);
+  });
+
   it("initializes protocol config with exact parameters", async () => {
     await program.methods
       .initializeProtocolV0({
@@ -249,6 +322,7 @@ describe("intent_vault — market-gated onchain intents", () => {
       })
       .accounts({
         authority: authority.publicKey,
+        programData,
       })
       .rpc();
 
@@ -279,7 +353,7 @@ describe("intent_vault — market-gated onchain intents", () => {
       minSpendAmount: new BN(50_000_000),
       maxSpendAmount,
       requiredConfirmations: 2,
-      confirmationCooldownSecs: new BN(2),
+      confirmationCooldownSecs: new BN(10),
       expiresAt,
     };
 
@@ -305,7 +379,7 @@ describe("intent_vault — market-gated onchain intents", () => {
         minSpendAmount: new BN(50_000_000),
         maxSpendAmount,
         requiredConfirmations: 2,
-        confirmationCooldownSecs: new BN(2),
+        confirmationCooldownSecs: new BN(10),
         expiresAt,
       })
       .accounts({
@@ -347,7 +421,7 @@ describe("intent_vault — market-gated onchain intents", () => {
     expect(intent.minSpendAmount.toString()).to.equal("50000000");
     expect(intent.maxSpendAmount.toString()).to.equal("100000000");
     expect(intent.requiredConfirmations).to.equal(2);
-    expect(intent.confirmationCooldownSecs.toString()).to.equal("2");
+    expect(intent.confirmationCooldownSecs.toString()).to.equal("10");
     expect(intent.confirmations).to.equal(0);
     // The replay floor starts at the creation slot's clock time.
     expect(intent.lastAttestationTs.toString()).to.equal(intent1CreatedAt.toString());
@@ -443,8 +517,8 @@ describe("intent_vault — market-gated onchain intents", () => {
     );
   });
 
-  it("enforces all CoinGecko oracle & token security guardrails onchain", async () => {
-    const now = await freshTsAfter(intent1CreatedAt);
+  it("rejects zero-price and stale attestations; a signed miss on any guard or the trigger resets confirmations and advances the replay floor", async () => {
+    const now = await freshTsAfterLast(intent1Pda);
     const base: MarketAttestationInput = {
       priceE8: new BN("11500000000"),
       poolLiquidityUsdE2: new BN(50_000_000),
@@ -452,67 +526,73 @@ describe("intent_vault — market-gated onchain intents", () => {
       securityFlags: 0,
       timestamp: new BN(now),
     };
-
-    const cases: Array<{ name: string; att: MarketAttestationInput; err: string }> = [
-      {
-        name: "zero price",
-        att: { ...base, priceE8: new BN(0) },
-        err: "ZeroPrice",
-      },
-      {
-        name: "stale timestamp",
-        att: { ...base, timestamp: new BN(now - 60) },
-        err: "StaleAttestation",
-      },
-      {
-        name: "thin liquidity rug pool",
-        att: { ...base, poolLiquidityUsdE2: new BN(1_000_000) }, // $10k < $250k
-        err: "InsufficientPoolLiquidity",
-      },
-      {
-        name: "high top-10 holder concentration",
-        att: { ...base, top10HolderBps: 8500 }, // 85% > 40%
-        err: "HolderConcentrationTooHigh",
-      },
-      {
-        name: "active mint authority",
-        att: { ...base, securityFlags: FLAG_MINT_AUTHORITY_ACTIVE },
-        err: "MintAuthorityActive",
-      },
-      {
-        name: "active freeze authority",
-        att: { ...base, securityFlags: FLAG_FREEZE_AUTHORITY_ACTIVE },
-        err: "FreezeAuthorityActive",
-      },
-      {
-        name: "price condition not met",
-        att: { ...base, priceE8: new BN("13500000000") }, // $135 > $120 target
-        err: "TriggerConditionNotMet",
-      },
-    ];
-
-    for (const c of cases) {
-      const edIx = buildEd25519AttestationIx(
-        attester,
-        program.programId,
-        intent1Pda,
-        assetIdHash,
-        c.att
+    const tickTx = async (att: MarketAttestationInput): Promise<string> =>
+      sendWithEd25519(
+        provider,
+        buildEd25519AttestationIx(attester, program.programId, intent1Pda, assetIdHash, att),
+        await program.methods
+          .recordTickV0(att)
+          .accounts({
+            keeper: keeper.publicKey,
+            intent: intent1Pda,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+          })
+          .instruction(),
+        [keeper]
       );
-      const tickIx = await program.methods
-        .recordTickV0(c.att)
-        .accounts({
-          keeper: keeper.publicKey,
-          intent: intent1Pda,
-          instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
-        })
-        .instruction();
-      await expectAnchorError(sendWithEd25519(provider, edIx, tickIx, [keeper]), c.err);
+
+    // Unusable readings fail closed and leave the intent untouched.
+    const rejected: Array<{ att: MarketAttestationInput; err: string }> = [
+      { att: { ...base, priceE8: new BN(0) }, err: "ZeroPrice" },
+      { att: { ...base, timestamp: new BN(now - 60) }, err: "StaleAttestation" },
+    ];
+    for (const c of rejected) {
+      await expectAnchorError(tickTx(c.att), c.err);
     }
+    let intent = await program.account.intentV0.fetch(intent1Pda);
+    expect(intent.confirmations).to.equal(0);
+    expect(intent.lastAttestationTs.toString()).to.equal(intent1CreatedAt.toString());
+
+    // Signed, fresh readings that fail a guard or the trigger are recorded as misses.
+    const misses: Array<{ att: Partial<MarketAttestationInput>; reason: string }> = [
+      { att: { poolLiquidityUsdE2: new BN(1_000_000) }, reason: "insufficientPoolLiquidity" }, // $10k < $250k
+      { att: { top10HolderBps: 8500 }, reason: "holderConcentrationTooHigh" }, // 85% > 40%
+      { att: { securityFlags: FLAG_MINT_AUTHORITY_ACTIVE }, reason: "mintAuthorityActive" },
+      { att: { securityFlags: FLAG_FREEZE_AUTHORITY_ACTIVE }, reason: "freezeAuthorityActive" },
+      { att: { priceE8: new BN("13500000000") }, reason: "triggerConditionNotMet" }, // $135 > $120
+    ];
+    for (let i = 0; i < misses.length; i++) {
+      const att: MarketAttestationInput = {
+        ...base,
+        ...misses[i].att,
+        timestamp: new BN(now + i), // each strictly newer than the previous miss
+      };
+      const sig = await tickTx(att);
+      intent = await program.account.intentV0.fetch(intent1Pda);
+      expect(intent.confirmations).to.equal(0);
+      expect(intent.lastAttestationTs.toString()).to.equal(att.timestamp.toString());
+      expect(intent.lastAttestedPriceE8.toString()).to.equal(att.priceE8.toString());
+
+      const events = await eventsOf(provider, program, sig);
+      expect(events.length).to.equal(1);
+      expect(events[0].name).to.equal("intentTickMissedV0");
+      expect(events[0].data.intent.toBase58()).to.equal(intent1Pda.toBase58());
+      expect(events[0].data.assetId).to.equal(solAssetId);
+      expect(events[0].data.priceE8.toString()).to.equal(att.priceE8.toString());
+      expect(events[0].data.attestationTs.toString()).to.equal(att.timestamp.toString());
+      expect(events[0].data.reason).to.deep.equal({ [misses[i].reason]: {} });
+      expect(events[0].data.previousConfirmations).to.equal(0);
+    }
+
+    // The miss advanced the replay floor: re-submitting the last miss is a replay.
+    await expectAnchorError(
+      tickTx({ ...base, ...misses[4].att, timestamp: new BN(now + 4) }),
+      "ReplayAttestation"
+    );
   });
 
   it("requires 2 spaced confirmations, blocks replay & overspend, then settles exact fees + refund", async () => {
-    const t1 = await freshTsAfter(intent1CreatedAt);
+    const t1 = await freshTsAfterLast(intent1Pda);
     const tick1: MarketAttestationInput = {
       priceE8: new BN("11800000000"), // $118.00
       poolLiquidityUsdE2: new BN(50_000_000),
@@ -578,7 +658,7 @@ describe("intent_vault — market-gated onchain intents", () => {
       "ReplayAttestation"
     );
 
-    // Cooldown not elapsed (only +1s when 2s required)
+    // Cooldown not elapsed (only +1s when 10s required)
     const tickTooSoon: MarketAttestationInput = { ...tick1, timestamp: new BN(t1 + 1) };
     await expectAnchorError(
       sendWithEd25519(
@@ -603,13 +683,15 @@ describe("intent_vault — market-gated onchain intents", () => {
       "CooldownNotElapsed"
     );
 
-    // Wait 3s and submit Tick 2
-    await new Promise((r) => setTimeout(r, 3000));
+    // Wait until the 10s cooldown has passed on the cluster clock and submit Tick 2
+    while ((await clusterNow()) < t1 + 10) {
+      await new Promise((r) => setTimeout(r, 500));
+    }
     const t2 = await clusterNow();
     const tick2: MarketAttestationInput = {
       ...tick1,
       priceE8: new BN("11750000000"), // $117.50
-      timestamp: new BN(Math.max(t2, t1 + 3)),
+      timestamp: new BN(Math.max(t2, t1 + 10)),
     };
 
     const tick2Sig = await sendWithEd25519(

@@ -64,10 +64,19 @@ npx tsx packages/attester/src/cli.ts cg:pax-gold
           <C>spend_amount = max_spend_amount</C>, using associated token accounts for destination, owner,
           treasury, and keeper.
         </li>
-        <li>Otherwise skip while the cooldown since the last reading has not passed.</li>
-        <li>Fetch a snapshot for the intent&apos;s asset id and skip if the price does not meet the trigger.</li>
         <li>
-          Sign the snapshot and send the Ed25519 check and <C>record_tick_v0</C> in one transaction.
+          Fetch a snapshot for the intent&apos;s asset id and check it like the program does: pool
+          liquidity, top 10 holder share, mint and freeze authority flags, then the trigger.
+        </li>
+        <li>
+          On a miss: if <C>confirmations</C> is 0, skip (nothing to reset). If it is above 0, sign and
+          send the miss so the program resets the count to 0 (<C>action: &quot;miss_recorded&quot;</C>).
+          A miss is never held back by the cooldown.
+        </li>
+        <li>On a hit: skip while the cooldown since the last reading has not passed.</li>
+        <li>
+          Sign the snapshot and send the Ed25519 check and <C>record_tick_v0</C> in one transaction{" "}
+          (<C>action: &quot;tick_recorded&quot;</C>).
         </li>
       </ol>
       <Code
