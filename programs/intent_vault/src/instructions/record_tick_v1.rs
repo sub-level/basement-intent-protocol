@@ -127,6 +127,27 @@ pub fn hit_continues_run(confirmations: u8, last_sequence: u64, sequence: u64) -
     Ok(sequence == next_sequence)
 }
 
+/// Confirmation count after a `Continue` hit at `timestamp`. The cooldown and the stale window
+/// (`max(cooldown * 10, 60 s)`) are measured from `last_counted_ts`, the last hit that counted:
+/// a hit inside the cooldown fails `CooldownNotElapsed`; one past the window restarts at 1.
+pub fn continued_confirmations(
+    current: u8,
+    required: u8,
+    cooldown_secs: i64,
+    last_counted_ts: i64,
+    timestamp: i64,
+) -> Result<u8> {
+    let elapsed = timestamp
+        .checked_sub(last_counted_ts)
+        .ok_or_else(|| error!(IntentError::MathOverflow))?;
+    require_gte!(elapsed, cooldown_secs, IntentError::CooldownNotElapsed);
+    let scaled_window = cooldown_secs
+        .checked_mul(MAX_CONFIRMATION_WINDOW_MULTIPLIER)
+        .ok_or_else(|| error!(IntentError::MathOverflow))?;
+    let max_window = scaled_window.max(MIN_CONFIRMATION_WINDOW_SECS);
+    next_confirmations(current, required, elapsed > max_window)
+}
+
 /// Confirmation count after a hit. A restart (new run, sequence gap, or stale gap) sets it to 1; otherwise it grows by one
 /// and stops at `required`, so it can never overflow `u8` however many hits arrive.
 pub fn next_confirmations(current: u8, required: u8, restart_run: bool) -> Result<u8> {
@@ -235,7 +256,8 @@ pub fn handler(ctx: Context<RecordTickV1>, attestation: MarketAttestationV1) -> 
     // (`sequence == last_sequence + 1`) and carries a newer CoinGecko update. A gap means the
     // attester signed a reading that was not submitted (possibly a withheld miss), so the run
     // restarts at 1. An unchanged source is the same price seen again: recorded, not counted.
-    // Within a run, the cooldown applies and a gap longer than the stale window restarts at 1.
+    // Within a run, the cooldown applies and a gap longer than the stale window restarts at 1;
+    // both are measured from the last counted hit, so same-source hits never move either clock.
     let outcome = hit_outcome(
         intent.confirmations,
         intent.last_sequence,
@@ -249,28 +271,18 @@ pub fn handler(ctx: Context<RecordTickV1>, attestation: MarketAttestationV1) -> 
             intent.confirmations =
                 next_confirmations(intent.confirmations, intent.required_confirmations, true)?;
             intent.last_source_updated_at = attestation.source_updated_at;
+            intent.last_counted_ts = attestation.timestamp;
         }
         HitOutcome::Continue => {
-            let elapsed = attestation
-                .timestamp
-                .checked_sub(intent.last_attestation_ts)
-                .ok_or_else(|| error!(IntentError::MathOverflow))?;
-            require_gte!(
-                elapsed,
-                intent.confirmation_cooldown_secs,
-                IntentError::CooldownNotElapsed
-            );
-            let scaled_window = intent
-                .confirmation_cooldown_secs
-                .checked_mul(MAX_CONFIRMATION_WINDOW_MULTIPLIER)
-                .ok_or_else(|| error!(IntentError::MathOverflow))?;
-            let max_window = scaled_window.max(MIN_CONFIRMATION_WINDOW_SECS);
-            intent.confirmations = next_confirmations(
+            intent.confirmations = continued_confirmations(
                 intent.confirmations,
                 intent.required_confirmations,
-                elapsed > max_window,
+                intent.confirmation_cooldown_secs,
+                intent.last_counted_ts,
+                attestation.timestamp,
             )?;
             intent.last_source_updated_at = attestation.source_updated_at;
+            intent.last_counted_ts = attestation.timestamp;
         }
     }
     intent.last_attestation_ts = attestation.timestamp;
@@ -294,7 +306,37 @@ pub fn handler(ctx: Context<RecordTickV1>, attestation: MarketAttestationV1) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{hit_continues_run, hit_outcome, next_confirmations, HitOutcome};
+    use super::{
+        continued_confirmations, hit_continues_run, hit_outcome, next_confirmations, HitOutcome,
+    };
+    use crate::errors::IntentError;
+
+    #[test]
+    fn continued_confirmations_measures_cooldown_and_window_from_the_last_counted_hit() {
+        // cooldown 10 s, window max(10 * 10, 60) = 100 s; last counted hit at t = 1_000.
+        // Exactly one cooldown after the last counted hit: +1.
+        assert_eq!(continued_confirmations(1, 3, 10, 1_000, 1_010).unwrap(), 2);
+        // Inside the cooldown: named error.
+        assert_eq!(
+            continued_confirmations(1, 3, 10, 1_000, 1_009).unwrap_err(),
+            IntentError::CooldownNotElapsed.into()
+        );
+        // Exactly at the window edge (elapsed == 100): still continues.
+        assert_eq!(continued_confirmations(1, 3, 10, 1_000, 1_100).unwrap(), 2);
+        // Past the window (elapsed 101 > 100): restarts at 1, whatever was recorded in between.
+        assert_eq!(continued_confirmations(2, 3, 10, 1_000, 1_101).unwrap(), 1);
+        // Short cooldowns use the 60 s floor: cooldown 0 -> window 60.
+        assert_eq!(continued_confirmations(1, 1, 0, 1_000, 1_060).unwrap(), 1);
+        assert_eq!(continued_confirmations(1, 2, 0, 1_000, 1_060).unwrap(), 2);
+        assert_eq!(continued_confirmations(1, 2, 0, 1_000, 1_061).unwrap(), 1);
+        // A complete run stays complete on a continuing hit.
+        assert_eq!(continued_confirmations(2, 2, 10, 1_000, 1_050).unwrap(), 2);
+        // Overflow fails closed.
+        assert_eq!(
+            continued_confirmations(1, 2, 10, i64::MIN, 1).unwrap_err(),
+            IntentError::MathOverflow.into()
+        );
+    }
 
     #[test]
     fn hit_outcome_counts_only_new_consecutive_coingecko_updates() {

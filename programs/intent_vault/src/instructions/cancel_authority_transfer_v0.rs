@@ -2,7 +2,7 @@ use anchor_lang::prelude::*;
 
 use crate::constants::{PENDING_AUTHORITY_SEED, PROTOCOL_CONFIG_SEED};
 use crate::errors::IntentError;
-use crate::state::{PendingAuthorityV0, ProtocolConfigV0};
+use crate::state::{AuthorityTransferCancelledV0, PendingAuthorityV0, ProtocolConfigV0};
 
 /// The current authority withdraws a pending transfer and gets the `PendingAuthorityV0` rent back.
 #[derive(Accounts)]
@@ -26,7 +26,12 @@ pub struct CancelAuthorityTransferV0<'info> {
     pub pending_authority: Account<'info, PendingAuthorityV0>,
 }
 
-pub fn handler(_ctx: Context<CancelAuthorityTransferV0>) -> Result<()> {
+pub fn handler(ctx: Context<CancelAuthorityTransferV0>) -> Result<()> {
+    emit!(AuthorityTransferCancelledV0 {
+        protocol_config: ctx.accounts.protocol_config.key(),
+        authority: ctx.accounts.authority.key(),
+        cancelled_new_authority: ctx.accounts.pending_authority.new_authority,
+    });
     msg!("authority transfer cancelled");
     Ok(())
 }

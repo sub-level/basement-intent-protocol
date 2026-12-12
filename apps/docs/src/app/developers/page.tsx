@@ -47,8 +47,8 @@ RUSTUP_TOOLCHAIN=nightly-2025-02-03 anchor idl build -p intent_vault \\
       <Code
         lang="shell"
         code={`
-cargo test -p intent_vault          # Rust unit tests (asset ids, confirmation counting, V1 message layout)
-anchor test --skip-build            # localnet suite: tests/attester_sequence_store.ts, tests/intent_vault.ts, tests/security.ts
+cargo test -p intent_vault          # Rust unit tests (asset ids, confirmation counting, V1 message layout, attester rotation)
+anchor test --skip-build            # localnet suite: every tests/*.ts file
 `}
       />
       <p>
@@ -99,7 +99,11 @@ npx tsx scripts/devnet-init.ts
         program&apos;s upgrade authority, and that the attester is neither of them, before it sends
         anything. If the config already exists, it
         prints <C>already_initialized</C> only when the stored authority and attester equal the ones from
-        the env; any difference is an error. It prints only public keys and the transaction signature.
+        the env; any difference is an error, except an attester difference with{" "}
+        <C>--rotate-attester</C>: the first run proposes the new attester (<C>propose_attester_v0</C>)
+        and prints the eta, one hour later; a run before the eta prints the seconds left; a run after
+        it applies the rotation (<C>apply_attester_v0</C>). It prints only public keys and the
+        transaction signature.
       </p>
 
       <Callout title="Keys">

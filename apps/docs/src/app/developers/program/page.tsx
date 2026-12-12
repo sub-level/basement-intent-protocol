@@ -38,6 +38,11 @@ export default function ProgramPage() {
             <C key="s">[&quot;pending_authority&quot;, protocol_config]</C>,
             <C key="h">derivePendingAuthorityPda</C>,
           ],
+          [
+            <C key="a">PendingAttesterV0</C>,
+            <C key="s">[&quot;pending_attester&quot;, protocol_config]</C>,
+            <C key="h">derivePendingAttesterPda</C>,
+          ],
         ]}
       />
       <p>
@@ -56,14 +61,28 @@ export default function ProgramPage() {
           [<C key="c">ATTESTATION_MESSAGE_LEN</C>, "157", "Signed message length in bytes"],
           [<C key="c">MAX_SOURCE_AGE_SECS</C>, "900", "Max age of CoinGecko's source_updated_at before a reading is a SourceStale miss"],
           [<C key="c">PENDING_AUTHORITY_SEED</C>, <C key="v">b&quot;pending_authority&quot;</C>, "Seed of PendingAuthorityV0"],
+          [<C key="c">PENDING_ATTESTER_SEED</C>, <C key="v">b&quot;pending_attester&quot;</C>, "Seed of PendingAttesterV0"],
+          [
+            <C key="c">ATTESTER_ROTATION_DELAY_SECS</C>,
+            "3600",
+            "Seconds from propose_attester_v0 to the earliest apply_attester_v0 (1 hour)",
+          ],
           [<C key="c">BPS_DENOMINATOR</C>, "10000", "100.00%"],
           [<C key="c">MAX_PROTOCOL_FEE_BPS</C>, "100", "Protocol fee cap, 1.00%"],
           [<C key="c">MAX_KEEPER_FEE_BPS</C>, "50", "Keeper fee cap, 0.50%"],
           [<C key="c">MAX_ATTESTATION_AGE_LIMIT_SECS</C>, "60", "Upper bound for max_attestation_age_secs; bounds how old the last confirmation can be at execute"],
-          [<C key="c">MAX_FUTURE_SKEW_SECS</C>, "15", "How far ahead of the cluster clock a reading may be"],
+          [
+            <C key="c">MAX_FUTURE_SKEW_SECS</C>,
+            "15",
+            "How far ahead of the cluster clock a reading may be; a reading's effective freshness can stretch to max_attestation_age_secs + 15 s",
+          ],
           [<C key="c">MIN_CONFIRMATIONS</C>, "1", "Lowest required_confirmations"],
           [<C key="c">MAX_CONFIRMATIONS</C>, "5", "Highest required_confirmations"],
-          [<C key="c">MAX_CONFIRMATION_WINDOW_MULTIPLIER</C>, "10", "Gap over cooldown x 10 resets the count"],
+          [
+            <C key="c">MAX_CONFIRMATION_WINDOW_MULTIPLIER</C>,
+            "10",
+            "A gap since the last counted hit over cooldown x 10 restarts the count at 1",
+          ],
           [<C key="c">MIN_CONFIRMATION_WINDOW_SECS</C>, "60", "Lower bound of that reset window"],
           [<C key="c">MIN_CONFIRMATION_COOLDOWN_SECS</C>, "10", "Lowest cooldown when required_confirmations > 1"],
           [<C key="c">MAX_CONFIRMATION_COOLDOWN_SECS</C>, "86400", "Highest cooldown (1 day)"],
@@ -136,6 +155,39 @@ export default function ProgramPage() {
             <C key="e">ProtocolAuthorityTransferredV0</C>,
             <C key="i">accept_authority_v0</C>,
             <C key="f">protocol_config, previous_authority, new_authority</C>,
+          ],
+          [
+            <C key="e">ProtocolConfigUpdatedV0</C>,
+            <C key="i">update_protocol_v0</C>,
+            <C key="f">
+              protocol_config, authority, and previous_ and current values of treasury_token_owner,
+              protocol_fee_bps, keeper_fee_bps, max_attestation_age_secs, paused (equal when unchanged)
+            </C>,
+          ],
+          [
+            <C key="e">AuthorityTransferProposedV0</C>,
+            <C key="i">propose_authority_v0</C>,
+            <C key="f">protocol_config, authority, new_authority</C>,
+          ],
+          [
+            <C key="e">AuthorityTransferCancelledV0</C>,
+            <C key="i">cancel_authority_transfer_v0</C>,
+            <C key="f">protocol_config, authority, cancelled_new_authority</C>,
+          ],
+          [
+            <C key="e">AttesterRotationProposedV0</C>,
+            <C key="i">propose_attester_v0</C>,
+            <C key="f">protocol_config, authority, current_attester, new_attester, eta</C>,
+          ],
+          [
+            <C key="e">AttesterRotationAppliedV0</C>,
+            <C key="i">apply_attester_v0</C>,
+            <C key="f">protocol_config, caller, previous_attester, new_attester</C>,
+          ],
+          [
+            <C key="e">AttesterRotationCancelledV0</C>,
+            <C key="i">cancel_attester_v0</C>,
+            <C key="f">protocol_config, authority, cancelled_new_attester</C>,
           ],
         ]}
       />

@@ -47,7 +47,8 @@ export default function DevnetPage() {
           That devnet build predates the upgrade-authority check on <C>initialize_protocol_v0</C>, the
           miss reset, the Token-2022 extension checks, the cooldown bounds, attestation V1 (
           <C>record_tick_v1</C> with sequence and source time), fees fixed at create, the 60 s age cap,
-          the expired refund, and the two-step authority transfer. They apply on devnet only after the
+          the expired refund, the two-step authority transfer, the time-locked attester rotation, the
+          config and authority events, and <C>last_counted_ts</C>. They apply on devnet only after the
           program is redeployed.
         </p>
       </Callout>
@@ -55,15 +56,18 @@ export default function DevnetPage() {
       <H2 id="upgrade">Upgrading the devnet program</H2>
       <ul>
         <li>
-          <strong>Existing intents stop decoding.</strong> <C>IntentV0</C> grew from 286 to 370 bytes
-          (fee rates, <C>last_sequence</C>, <C>last_source_updated_at</C>, and 64 reserved bytes). Intent
-          accounts created by the old build are the old size and will not deserialize after the upgrade,
-          so they can no longer be ticked, executed, revoked, or refunded through the program. Revoke
-          every live devnet intent before upgrading. There is no migration instruction.
+          <strong>Existing intents stop decoding if the layout differs.</strong> The deployed devnet
+          build stores 286 byte <C>IntentV0</C> accounts; this build uses 370 bytes (fee rates,{" "}
+          <C>last_sequence</C>, <C>last_source_updated_at</C>, <C>last_counted_ts</C>, and 56 reserved
+          bytes). Accounts of a different size will not deserialize after the upgrade, so they can no
+          longer be ticked, executed, revoked, or refunded through the program. Revoke every live
+          devnet intent before upgrading. There is no migration instruction.
         </li>
         <li>
           <strong>The config stays valid.</strong> <C>ProtocolConfigV0</C> keeps its layout, and its
           stored <C>max_attestation_age_secs</C> of 30 is inside the new 1 to 60 s range.
+          <C>update_protocol_v0</C> takes no <C>attester</C> argument, so clients must use the IDL of
+          this build.
         </li>
         <li>
           <strong>Old keepers fail loudly.</strong> <C>record_tick_v0</C> no longer exists, so a keeper
@@ -75,7 +79,20 @@ export default function DevnetPage() {
           <C>~/.config/basement/attester-devnet.json</C>). <C>scripts/devnet-init.ts</C> refuses an
           attester equal to the authority or the upgrade authority. Its sequence counters live in{" "}
           <C>ATTESTER_SEQUENCE_STORE</C> (default <C>.attester-sequences.json</C>); keep that file with
-          the key.
+          the key. Only one process can use the store at a time (it holds{" "}
+          <C>&lt;store&gt;.lock</C>), so stop the old keeper before starting a new one on the same file.
+        </li>
+        <li>
+          <strong>Rotating the attester takes an hour.</strong> Run{" "}
+          <C>npx tsx scripts/devnet-init.ts --rotate-attester</C> with <C>ATTESTER_KEYPAIR_PATH</C> set
+          to the new key. The first run sends <C>propose_attester_v0</C> and prints the eta (proposal
+          time + 3600 s). A run before the eta prints the seconds left. A run after it sends{" "}
+          <C>apply_attester_v0</C> and checks that the config now holds the new key. A pending rotation
+          to a different key makes the script fail: cancel it first with <C>cancel_attester_v0</C>.
+          Start the rotation early in an upgrade so the hour runs while you build and deploy. Readings
+          signed by the new key fail <C>InvalidAttester</C> until the apply lands, and readings signed
+          by the old key fail after it. If the old key is compromised, pause first (instant), then
+          rotate.
         </li>
         <li>
           <strong>Mainnet is a separate deployment.</strong> Signatures bind the program id, so mainnet
@@ -87,8 +104,9 @@ export default function DevnetPage() {
       <H2 id="tests">Tests</H2>
       <p>
         The repo has Rust unit tests (asset id validation, confirmation counting, the V1 message
-        layout) and a localnet suite in <C>tests/attester_sequence_store.ts</C>,{" "}
-        <C>tests/intent_vault.ts</C>, and <C>tests/security.ts</C>. See the{" "}
+        layout, the attester rotation delay) and a localnet suite in{" "}
+        <C>tests/attester_sequence_store.ts</C>, <C>tests/intent_vault.ts</C>,{" "}
+        <C>tests/keeper_plan.ts</C>, and <C>tests/security.ts</C>. See the{" "}
         <a href="/developers">quickstart</a> to run them.
       </p>
     </Page>

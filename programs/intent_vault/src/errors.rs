@@ -98,4 +98,10 @@ pub enum IntentError {
     InvalidSourceTimestamp,
     #[msg("Intent has not expired yet")]
     IntentNotExpired,
+    #[msg("Escrow mint Token-2022 extension data could not be parsed")]
+    UnsupportedMintExtension,
+    #[msg("Attester rotation delay has not elapsed")]
+    AttesterRotationNotReady,
+    #[msg("Attester must not be the protocol authority")]
+    AttesterIsAuthority,
 }

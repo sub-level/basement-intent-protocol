@@ -20,6 +20,7 @@ import { expect } from "chai";
 import { createHash } from "crypto";
 
 import { IntentVault } from "../target/types/intent_vault";
+import { TEST_ATTESTER } from "./shared_attester";
 import {
   buildCreateIntentV0Instruction,
   buildEd25519AttestationIx,
@@ -92,7 +93,7 @@ async function eventsOf(
  * + 1 required_confirmations + 8 confirmation_cooldown_secs + 1 confirmations
  * + 8 last_attestation_ts + 8 last_attested_price_e8 + 8 expires_at + 1 status + 1 bump
  * + 1 escrow_bump + (4 + 64) asset_id + 2 protocol_fee_bps + 2 keeper_fee_bps + 8 last_sequence
- * + 8 last_source_updated_at + 64 _reserved = 370 bytes.
+ * + 8 last_source_updated_at + 8 last_counted_ts + 56 _reserved = 370 bytes.
  */
 const INTENT_V0_ACCOUNT_SIZE = 370;
 /** SPL Token account size (base layout, no extensions). */
@@ -148,7 +149,7 @@ describe("intent_vault — market-gated onchain intents", () => {
   const program = anchor.workspace.IntentVault as Program<IntentVault>;
   const authority = (provider.wallet as anchor.Wallet).payer;
 
-  const attester = Keypair.generate();
+  const attester = TEST_ATTESTER;
   const rogueAttester = Keypair.generate();
   const treasuryOwner = Keypair.generate();
   const destinationOwner = Keypair.generate();
@@ -451,12 +452,13 @@ describe("intent_vault — market-gated onchain intents", () => {
     expect(intent.lastAttestedPriceE8.toString()).to.equal("0");
     expect(intent.expiresAt.toString()).to.equal(expiresAt.toString());
     expect(intent.status).to.deep.equal({ armed: {} });
-    // Fees fixed from the config at create; sequence and source time start at 0.
+    // Fees fixed from the config at create; sequence, source time and last counted hit start at 0.
     expect(intent.protocolFeeBps).to.equal(PROTOCOL_FEE_BPS);
     expect(intent.keeperFeeBps).to.equal(KEEPER_FEE_BPS);
     expect(intent.lastSequence.toString()).to.equal("0");
     expect(intent.lastSourceUpdatedAt.toString()).to.equal("0");
-    expect(intent.reserved).to.deep.equal(new Array(64).fill(0));
+    expect(intent.lastCountedTs.toString()).to.equal("0");
+    expect(intent.reserved).to.deep.equal(new Array(56).fill(0));
 
     const escrowAccount = await getAccount(provider.connection, escrow1Pda);
     expect(escrowAccount.amount.toString()).to.equal("100000000");

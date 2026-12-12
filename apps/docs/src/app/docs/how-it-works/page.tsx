@@ -42,8 +42,9 @@ export default function HowItWorksPage() {
         </Step>
         <Step title="Record a confirmation">
           <p>
-            The keeper sends one transaction with two instructions: the Ed25519 signature check, then{" "}
-            <C>record_tick_v1</C>. The program verifies the signature and runs every{" "}
+            The keeper sends one transaction with the Ed25519 signature check, then{" "}
+            <C>record_tick_v1</C> (and <C>execute_intent_v0</C> when this reading completes the run;
+            see Execute below). The program verifies the signature and runs every{" "}
             <a href="/docs/guardrails">guardrail</a>. The reading&apos;s timestamp must be strictly after{" "}
             <C>last_attestation_ts</C>: the intent&apos;s creation time for the first reading, the
             previous reading after that, and its sequence must be greater than the last one recorded.
@@ -53,27 +54,35 @@ export default function HowItWorksPage() {
             to 0, the timestamp, price, and sequence are stored, and the program emits{" "}
             <C>IntentTickMissedV0</C>. If it meets everything, it adds one confirmation (up to{" "}
             <C>required_confirmations</C>) when it directly follows the last recorded reading
-            (sequence + 1) with a newer CoinGecko update.
+            (sequence + 1) with a newer CoinGecko update, and its timestamp is stored as{" "}
+            <C>last_counted_ts</C>.
           </p>
         </Step>
         <Step title="Wait, then confirm again">
           <p>
             An intent needs <C>required_confirmations</C> readings in a row that meet the trigger (1 to
             5). Each one after the first must be at least <C>confirmation_cooldown_secs</C> after the
-            previous one (at least 10 s when more than one is required, at most 1 day). If the gap is
-            longer than the larger of 10 times the cooldown or 60 seconds, the count restarts at 1. A
+            last one that counted (<C>last_counted_ts</C>; at least 10 s when more than one is
+            required, at most 1 day). If the gap is longer than the larger of 10 times the cooldown or 60 seconds, the count restarts at 1. A
             miss in between sets it to 0. A gap in the sequence (a signed reading that was never
             recorded, such as a withheld miss) restarts it at 1, so hiding misses cannot add hits up.
             A reading on the same CoinGecko update as the last confirmation is recorded but not
-            counted.
+            counted, and does not move <C>last_counted_ts</C>.
           </p>
         </Step>
         <Step title="Execute">
           <p>
             Once the count is reached, a keeper calls <C>execute_intent_v0</C> with a{" "}
-            <C>spend_amount</C> between <C>min_spend_amount</C> and <C>max_spend_amount</C>. The last
-            reading must still be within the protocol&apos;s maximum attestation age (at most 60 s; 30
-            s on devnet). The program pays
+            <C>spend_amount</C> between <C>min_spend_amount</C> and <C>max_spend_amount</C>; the
+            reference keeper always spends <C>max_spend_amount</C>. The last recorded reading (
+            <C>last_attestation_ts</C>) must still be within the protocol&apos;s maximum attestation age
+            (at most 60 s; 30 s on devnet). Because a reading&apos;s timestamp may be up to 15 s ahead
+            of the cluster clock, that window can stretch to the maximum age plus 15 s. The reference
+            keeper sends execute in the same transaction as the tick that completes the run:{" "}
+            <C>[Ed25519 verify, record_tick_v1, execute_intent_v0]</C>, so the freshness check always
+            passes. On a run that is already complete, it records the next reading (a same-source hit
+            too, which refreshes the timestamp without counting) and executes in the same transaction;
+            if that reading is a miss, it is recorded alone and resets the count. The program pays
             the net amount to the destination owner&apos;s token account, the protocol fee to the
             treasury, and the keeper fee to the keeper, at the fee rates stored on the intent.
           </p>
@@ -119,8 +128,10 @@ export default function HowItWorksPage() {
         <p>
           The owner can create a new intent with the same <C>intent_id</C>, which reuses the same
           address. Readings signed for the old intent are rejected, because every reading must be
-          strictly newer than the new intent&apos;s creation time. The attester&apos;s sequence counter
-          is per intent address, so it keeps counting up across the re-creation.
+          strictly newer than the new intent&apos;s creation time. The new intent&apos;s{" "}
+          <C>last_sequence</C> starts at 0, so this creation-time floor, not the sequence, is what
+          rejects them. The attester&apos;s own sequence counter is per intent address, so it keeps
+          counting up across the re-creation.
         </p>
       </Callout>
 
@@ -140,9 +151,11 @@ export default function HowItWorksPage() {
         </li>
         <li>
           <strong>Authority</strong> signs <C>initialize_protocol_v0</C>, <C>update_protocol_v0</C>,{" "}
-          <C>propose_authority_v0</C>, and <C>cancel_authority_transfer_v0</C>. Only the program&apos;s
+          <C>propose_authority_v0</C>, <C>cancel_authority_transfer_v0</C>,{" "}
+          <C>propose_attester_v0</C>, and <C>cancel_attester_v0</C>. Only the program&apos;s
           upgrade authority can sign <C>initialize_protocol_v0</C>. The proposed new authority signs{" "}
-          <C>accept_authority_v0</C>.
+          <C>accept_authority_v0</C>. Any key can sign <C>apply_attester_v0</C> once the one-hour
+          rotation delay has passed.
         </li>
       </ul>
     </Page>

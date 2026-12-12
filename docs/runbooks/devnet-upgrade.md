@@ -75,10 +75,23 @@ solana program dump 7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ /tmp/onchain.so
 The dump is padded to the account size: compare the first `ls -l` bytes of it against the build
 (`head -c <size> /tmp/onchain.so | shasum -a 256`). The hashes must match.
 
-## 7. Point at the new attester
+## 7. Point at the new attester (one-hour delay)
 
-`update_protocol_v0` with the new attester key. Then deploy or restart the attester and keeper
-with that key. Check the keeper's startup log shows it matches the on-chain attester.
+The attester only rotates through a time lock: `update_protocol_v0` no longer takes it.
+
+1. `npx tsx scripts/devnet-init.ts --rotate-attester` with `ATTESTER_KEYPAIR_PATH` set to the new
+   key. It sends `propose_attester_v0` and prints `status: attester_rotation_proposed` with the
+   `eta` (proposal time + 3600 s). Check the `PendingAttesterV0` account holds the new key.
+2. Wait until the eta. The protocol stays paused meanwhile; owners can still revoke, and expired
+   intents can still be refunded. Running the script before the eta only prints `secondsLeft`.
+3. Run the same command again after the eta. It sends `apply_attester_v0` (anyone may) and prints
+   `status: attester_rotated`. Check the config's `attester` is the new key.
+4. Deploy or restart the attester and keeper with that key. Check the keeper's startup log shows it
+   matches the on-chain attester.
+
+If the hour is not acceptable for this upgrade, do this step first, before step 1, so the delay
+runs while you build and deploy. To change the proposed key, `cancel_attester_v0` and propose
+again (the eta restarts).
 
 ## 8. One intent end to end, then unpause
 
@@ -97,9 +110,19 @@ Check `solana program show` lists the vault as `Authority`, then confirm a plain
 
 ## Rotating the attester key later
 
-1. Create the new key; fund it if it also pays fees.
+1. Create the new key; fund it if it also pays fees. Never the authority or deploy wallet (the
+   program refuses the authority's key: `AttesterIsAuthority`).
 2. Deploy the attester/keeper with the new key, not yet active.
-3. `update_protocol_v0` with the new attester.
-4. Restart, or flush any cached protocol config (Basement API caches it for 5 minutes).
-5. The attester's per-intent sequence store must carry over: the new key starts from the same
-   counters, never from zero.
+3. Propose: `npx tsx scripts/devnet-init.ts --rotate-attester` (sends `propose_attester_v0`,
+   prints the eta). Anyone watching sees `AttesterRotationProposedV0`.
+4. Wait one hour (`ATTESTER_ROTATION_DELAY_SECS = 3600`). The old key keeps signing until the
+   apply lands; readings signed by the new key fail `InvalidAttester` until then.
+5. Apply: run the same command after the eta (sends `apply_attester_v0`). Switch the keeper to the
+   new key right after; readings signed by the old key now fail `InvalidAttester`.
+6. Restart, or flush any cached protocol config (Basement API caches it for 5 minutes).
+7. The attester's per-intent sequence store must carry over: the new key starts from the same
+   counters, never from zero. Only one process may use a store at a time (it holds
+   `<store>.lock`); stop the old attester before starting the new one on the same file.
+
+If the old key is compromised, pause first (`update_protocol_v0` with `paused = true` is
+instant), then rotate; unpause after the apply.

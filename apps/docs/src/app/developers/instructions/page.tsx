@@ -29,7 +29,7 @@ export default function InstructionsPage() {
     <Page
       eyebrow="Developers"
       title="Instructions"
-      lead="The ten instructions of intent_vault, with accounts in order and args. Flags: w = writable, s = signer."
+      lead="The thirteen instructions of intent_vault, with accounts in order and args. Flags: w = writable, s = signer."
     >
       <H2 id="initialize_protocol_v0">initialize_protocol_v0</H2>
       <p>
@@ -65,9 +65,11 @@ export default function InstructionsPage() {
 
       <H2 id="update_protocol_v0">update_protocol_v0</H2>
       <p>
-        Changes any subset of config fields. <C>None</C> leaves a field as is. Only the stored authority
-        can sign (else <C>UnauthorizedAuthority</C>). Fee changes apply only to intents created
-        afterwards: each intent keeps the rates copied at create. Discriminator{" "}
+        Changes any subset of the treasury, fee, age, and pause fields. <C>None</C> leaves a field as
+        is. Only the stored authority can sign (else <C>UnauthorizedAuthority</C>). Fee changes apply
+        only to intents created afterwards: each intent keeps the rates copied at create. Pausing takes
+        effect in the same transaction. Emits <C>ProtocolConfigUpdatedV0</C> with every updatable field
+        before and after the call (equal when the call left it unchanged). Discriminator{" "}
         <C>[212,116,166,79,213,52,32,65]</C>.
       </p>
       <Accounts
@@ -82,7 +84,6 @@ export default function InstructionsPage() {
       <Args
         rows={[
           ["treasury_token_owner", "Option<Pubkey>", "Not the all-zero key"],
-          ["attester", "Option<Pubkey>", "Not the all-zero key"],
           ["protocol_fee_bps", "Option<u16>", "At most 100"],
           ["keeper_fee_bps", "Option<u16>", "At most 50"],
           ["max_attestation_age_secs", "Option<i64>", "Above 0 and at most 60"],
@@ -92,6 +93,9 @@ export default function InstructionsPage() {
       <p>
         The authority itself is changed only by the two-step transfer (
         <a href="#propose_authority_v0">propose</a>, then <a href="#accept_authority_v0">accept</a>).
+        The attester is changed only by the time-locked rotation (
+        <a href="#propose_attester_v0">propose</a>, then, one hour later,{" "}
+        <a href="#apply_attester_v0">apply</a>).
       </p>
 
       <H2 id="create_intent_v0">create_intent_v0</H2>
@@ -107,7 +111,7 @@ export default function InstructionsPage() {
           [
             "escrow_mint",
             "",
-            "SPL or Token-2022 mint; Token-2022 transfer fee, transfer hook, and permanent delegate extensions are rejected",
+            "SPL or Token-2022 mint; Token-2022 transfer fee, transfer hook, and permanent delegate extensions are rejected, and so is extension data the program cannot parse (UnsupportedMintExtension)",
           ],
           ["owner_token_account", "w", "mint = escrow_mint, authority = owner"],
           ["intent", "w", "init, PDA [\"intent\", owner, intent_id LE]"],
@@ -146,9 +150,10 @@ export default function InstructionsPage() {
         <C>last_attestation_ts</C> to the current cluster time, <C>last_attested_price_e8 = 0</C>,{" "}
         <C>status = Armed</C>, <C>protocol_fee_bps</C> and <C>keeper_fee_bps</C> copied from the config
         (fixed for the life of the intent), <C>last_sequence = 0</C>,{" "}
-        <C>last_source_updated_at = 0</C>, and <C>_reserved</C> zeroed. Starting <C>last_attestation_ts</C> at creation time means every reading
+        <C>last_source_updated_at = 0</C>, <C>last_counted_ts = 0</C>, and <C>_reserved</C> zeroed. Starting <C>last_attestation_ts</C> at creation time means every reading
         must be newer than the intent, so readings signed for a closed intent at the same address (same
-        owner and <C>intent_id</C>) are rejected.
+        owner and <C>intent_id</C>) are rejected. A re-created intent restarts at <C>last_sequence = 0</C>,
+        so this creation-time floor, not the sequence, is what rejects those readings.
       </p>
 
       <H2 id="record_tick_v1">record_tick_v1</H2>
@@ -159,8 +164,10 @@ export default function InstructionsPage() {
         A reading that passes the source age check, every market guard, and the trigger is a hit and
         emits <C>IntentTickRecordedV0</C>; a hit adds a confirmation (up to{" "}
         <C>required_confirmations</C>) only when its <C>sequence</C> is <C>last_sequence + 1</C> of a run
-        in progress and its <C>source_updated_at</C> is newer than the last counted one. A reading that
-        misses resets <C>confirmations</C> to 0, stores its timestamp, price, and sequence, and emits{" "}
+        in progress and its <C>source_updated_at</C> is newer than the last counted one. A counted hit
+        (a run start or a +1) stores its timestamp in <C>last_counted_ts</C>; the confirmation cooldown
+        and the stale window (<C>max(cooldown x 10, 60 s)</C>) are measured from it. Every recorded
+        reading, counted or not, moves <C>last_attestation_ts</C>. A reading that misses resets <C>confirmations</C> to 0, stores its timestamp, price, and sequence, and emits{" "}
         <C>IntentTickMissedV0</C>. Discriminator <C>[229,123,90,213,83,60,241,128]</C>.
       </p>
       <Accounts
@@ -218,8 +225,12 @@ export default function InstructionsPage() {
       </p>
       <Args rows={[["spend_amount", "u64", "Above 0, at least min_spend_amount, at most max_spend_amount"]]} />
       <p>
-        Requires <C>confirmations &gt;= required_confirmations</C> and the last recorded reading no older
-        than <C>max_attestation_age_secs</C> (at most 60 s). Fees use the intent&apos;s own{" "}
+        Requires <C>confirmations &gt;= required_confirmations</C> and the last recorded reading (
+        <C>last_attestation_ts</C>) no older than <C>max_attestation_age_secs</C> (at most 60 s). Any{" "}
+        <C>spend_amount</C> from <C>min_spend_amount</C> to <C>max_spend_amount</C> is accepted; the rest
+        of the escrow is refunded to the owner. It can run in the same transaction right after{" "}
+        <C>record_tick_v1</C>, which is how the reference keeper settles: the tick it just recorded
+        makes the freshness check pass. Fees use the intent&apos;s own{" "}
         <C>protocol_fee_bps</C> and <C>keeper_fee_bps</C>, never the config&apos;s current rates.
       </p>
 
@@ -268,7 +279,8 @@ export default function InstructionsPage() {
         Step 1 of an authority transfer. The current authority signs and creates{" "}
         <C>PendingAuthorityV0</C>, paying its rent. One transfer can be pending at a time: while the PDA
         exists, another proposal fails (the account is already in use), so cancel first to change the
-        proposed key. Discriminator <C>[229,83,16,110,91,160,181,67]</C>.
+        proposed key. Emits <C>AuthorityTransferProposedV0</C>. Discriminator{" "}
+        <C>[229,83,16,110,91,160,181,67]</C>.
       </p>
       <Accounts
         rows={[
@@ -287,8 +299,8 @@ export default function InstructionsPage() {
       <p>
         Step 2. The proposed key signs and becomes <C>protocol_config.authority</C>. The{" "}
         <C>PendingAuthorityV0</C> account is closed to the previous authority, which paid its rent on
-        propose. Emits <C>ProtocolAuthorityTransferredV0</C>. Discriminator{" "}
-        <C>[109,186,93,145,140,108,120,34]</C>.
+        propose. The seeds bind <C>pending_authority</C> to <C>protocol_config</C>. Emits{" "}
+        <C>ProtocolAuthorityTransferredV0</C>. Discriminator <C>[109,186,93,145,140,108,120,34]</C>.
       </p>
       <Accounts
         rows={[
@@ -303,13 +315,78 @@ export default function InstructionsPage() {
       <H2 id="cancel_authority_transfer_v0">cancel_authority_transfer_v0</H2>
       <p>
         The current authority withdraws a pending transfer; the <C>PendingAuthorityV0</C> rent returns
-        to it. Discriminator <C>[36,25,228,98,124,65,32,211]</C>.
+        to it. Emits <C>AuthorityTransferCancelledV0</C>. Discriminator{" "}
+        <C>[36,25,228,98,124,65,32,211]</C>.
       </p>
       <Accounts
         rows={[
           ["authority", "w, s", "Must equal protocol_config.authority (UnauthorizedAuthority); receives the rent"],
           ["protocol_config", "", "PDA [\"protocol_config\"]"],
           ["pending_authority", "w", "PDA [\"pending_authority\", protocol_config]; closed to authority"],
+        ]}
+      />
+      <p>No args.</p>
+
+      <H2 id="propose_attester_v0">propose_attester_v0</H2>
+      <p>
+        Step 1 of an attester rotation. The authority signs and creates <C>PendingAttesterV0</C>,
+        paying its rent, with <C>eta</C> set to the current cluster time plus{" "}
+        <C>ATTESTER_ROTATION_DELAY_SECS</C> (3600 s, one hour). One rotation can be pending at a time:
+        while the PDA exists, another proposal fails (the account is already in use), so cancel first to
+        change the proposed key. Emits <C>AttesterRotationProposedV0</C> (current attester, new
+        attester, eta). Discriminator <C>[201,145,163,197,69,64,243,130]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["authority", "w, s", "Must equal protocol_config.authority (UnauthorizedAuthority); pays rent"],
+          ["protocol_config", "", "PDA [\"protocol_config\"]"],
+          ["pending_attester", "w", "init, PDA [\"pending_attester\", protocol_config]"],
+          ["system_program", "", "System program"],
+        ]}
+      />
+      <p>
+        Args: <C>ProposeAttesterArgsV0</C>
+      </p>
+      <Args
+        rows={[
+          [
+            "new_attester",
+            "Pubkey",
+            "Not the all-zero key (InvalidPubkey); not protocol_config.authority (AttesterIsAuthority)",
+          ],
+        ]}
+      />
+
+      <H2 id="apply_attester_v0">apply_attester_v0</H2>
+      <p>
+        Step 2. Permissionless once the cluster time is at or after <C>pending_attester.eta</C> (else{" "}
+        <C>AttesterRotationNotReady</C>). Checks the new key against the current authority again (
+        <C>AttesterIsAuthority</C>), since the authority may have changed since the proposal, then sets{" "}
+        <C>protocol_config.attester</C>. The <C>PendingAttesterV0</C> account is closed to the current
+        authority. Emits <C>AttesterRotationAppliedV0</C>. Discriminator{" "}
+        <C>[131,182,147,103,99,132,79,108]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["caller", "s", "Any key"],
+          ["authority", "w", "Must equal protocol_config.authority; receives the rent"],
+          ["protocol_config", "w", "PDA [\"protocol_config\"]"],
+          ["pending_attester", "w", "PDA [\"pending_attester\", protocol_config]; closed to authority"],
+        ]}
+      />
+      <p>No args.</p>
+
+      <H2 id="cancel_attester_v0">cancel_attester_v0</H2>
+      <p>
+        The authority withdraws a pending rotation, before or after its eta; the{" "}
+        <C>PendingAttesterV0</C> rent returns to it. Emits <C>AttesterRotationCancelledV0</C>.
+        Discriminator <C>[247,213,98,120,65,120,88,188]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["authority", "w, s", "Must equal protocol_config.authority (UnauthorizedAuthority); receives the rent"],
+          ["protocol_config", "", "PDA [\"protocol_config\"]"],
+          ["pending_attester", "w", "PDA [\"pending_attester\", protocol_config]; closed to authority"],
         ]}
       />
       <p>No args.</p>

@@ -1,6 +1,7 @@
 use anchor_lang::prelude::*;
 
 pub mod asset;
+pub mod attester_rotation;
 pub mod constants;
 pub mod errors;
 pub mod instructions;
@@ -69,5 +70,20 @@ pub mod intent_vault {
 
     pub fn cancel_authority_transfer_v0(ctx: Context<CancelAuthorityTransferV0>) -> Result<()> {
         instructions::cancel_authority_transfer_v0::handler(ctx)
+    }
+
+    pub fn propose_attester_v0(
+        ctx: Context<ProposeAttesterV0>,
+        args: ProposeAttesterArgsV0,
+    ) -> Result<()> {
+        instructions::propose_attester_v0::handler(ctx, args)
+    }
+
+    pub fn apply_attester_v0(ctx: Context<ApplyAttesterV0>) -> Result<()> {
+        instructions::apply_attester_v0::handler(ctx)
+    }
+
+    pub fn cancel_attester_v0(ctx: Context<CancelAttesterV0>) -> Result<()> {
+        instructions::cancel_attester_v0::handler(ctx)
     }
 }

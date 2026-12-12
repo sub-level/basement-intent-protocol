@@ -22,13 +22,13 @@ pub struct AcceptAuthorityV0<'info> {
     )]
     pub protocol_config: Account<'info, ProtocolConfigV0>,
 
+    /// The seeds bind this PDA to `protocol_config`.
     #[account(
         mut,
         close = previous_authority,
         seeds = [PENDING_AUTHORITY_SEED, protocol_config.key().as_ref()],
         bump = pending_authority.bump,
         has_one = new_authority @ IntentError::UnauthorizedPendingAuthority,
-        constraint = pending_authority.config == protocol_config.key() @ IntentError::InvalidPubkey,
     )]
     pub pending_authority: Account<'info, PendingAuthorityV0>,
 }

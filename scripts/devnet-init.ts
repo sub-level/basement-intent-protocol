@@ -16,6 +16,12 @@
  * If the config already exists, the script succeeds only when its stored authority and attester
  * equal the ones above; any difference fails (someone else initialized it, or the env is wrong).
  *
+ * `--rotate-attester` (config exists, authority matches, attester differs): the attester rotates
+ * only after a one-hour onchain delay. Run 1 proposes ATTESTER_KEYPAIR_PATH's key
+ * (`propose_attester_v0`) and prints the eta; a run after the eta applies it (`apply_attester_v0`);
+ * a run before the eta only prints the time left. A pending rotation to a different key fails:
+ * cancel it first (`cancel_attester_v0`).
+ *
  * Prints only public keys and the transaction signature; never key material.
  */
 import { readFileSync } from "fs";
@@ -25,7 +31,7 @@ import * as anchor from "@coral-xyz/anchor";
 import { BN } from "@coral-xyz/anchor";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import type { IntentVault } from "../target/types/intent_vault";
-import { deriveProtocolConfigPda } from "../packages/sdk/src";
+import { deriveProtocolConfigPda, derivePendingAttesterPda } from "../packages/sdk/src";
 
 const BPF_LOADER_UPGRADEABLE_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 
@@ -121,9 +127,13 @@ async function main() {
       );
     }
     if (!config.attester.equals(attester)) {
-      throw new Error(
-        `ProtocolConfigV0 already exists with attester ${config.attester.toBase58()}, expected ${attester.toBase58()}`
-      );
+      if (!process.argv.includes("--rotate-attester")) {
+        throw new Error(
+          `ProtocolConfigV0 already exists with attester ${config.attester.toBase58()}, expected ${attester.toBase58()} (pass --rotate-attester to start or finish the one-hour rotation)`
+        );
+      }
+      await rotateAttester(program, authority, protocolConfigPda, config.attester, attester);
+      return;
     }
     console.log(
       JSON.stringify(
@@ -177,6 +187,72 @@ async function main() {
       2
     )
   );
+}
+
+/** Proposes, waits on, or applies the time-locked attester rotation (see the header). */
+async function rotateAttester(
+  program: anchor.Program<IntentVault>,
+  authority: Keypair,
+  protocolConfigPda: PublicKey,
+  currentAttester: PublicKey,
+  attester: PublicKey
+): Promise<void> {
+  const [pendingAttesterPda] = derivePendingAttesterPda(program.programId);
+  const pending = await program.account.pendingAttesterV0.fetchNullable(pendingAttesterPda);
+  const report = (status: string, extra: Record<string, string | number>) =>
+    console.log(
+      JSON.stringify(
+        {
+          status,
+          programId: program.programId.toBase58(),
+          protocolConfig: protocolConfigPda.toBase58(),
+          currentAttester: currentAttester.toBase58(),
+          newAttester: attester.toBase58(),
+          ...extra,
+        },
+        null,
+        2
+      )
+    );
+
+  if (!pending) {
+    const signature = await program.methods
+      .proposeAttesterV0({ newAttester: attester })
+      .accounts({ authority: authority.publicKey })
+      .rpc();
+    const proposed = await program.account.pendingAttesterV0.fetch(pendingAttesterPda);
+    report("attester_rotation_proposed", {
+      eta: proposed.eta.toString(),
+      etaIso: new Date(Number(proposed.eta.toString()) * 1000).toISOString(),
+      signature,
+    });
+    return;
+  }
+  if (!pending.newAttester.equals(attester)) {
+    throw new Error(
+      `A rotation to ${pending.newAttester.toBase58()} is pending, not ${attester.toBase58()}; cancel it first (cancel_attester_v0)`
+    );
+  }
+
+  const slot = await program.provider.connection.getSlot("confirmed");
+  const clusterNow = await program.provider.connection.getBlockTime(slot);
+  if (clusterNow === null) {
+    throw new Error(`No block time for slot ${slot}`);
+  }
+  const eta = Number(pending.eta.toString());
+  if (clusterNow < eta) {
+    report("attester_rotation_pending", { eta, secondsLeft: eta - clusterNow });
+    return;
+  }
+  const signature = await program.methods
+    .applyAttesterV0()
+    .accounts({ caller: authority.publicKey, authority: authority.publicKey })
+    .rpc();
+  const config = await program.account.protocolConfigV0.fetch(protocolConfigPda);
+  if (!config.attester.equals(attester)) {
+    throw new Error("ProtocolConfigV0 attester did not change after apply_attester_v0");
+  }
+  report("attester_rotated", { signature });
 }
 
 main().catch((err) => {

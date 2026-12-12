@@ -58,16 +58,21 @@ export default function AttestationPage() {
         requires every reading to carry a strictly greater one (else <C>StaleSequence</C>). A hit counts
         toward the current run only when its sequence is exactly <C>last_sequence + 1</C>. If a keeper
         withholds a signed miss, the next hit arrives with a gap and the run restarts at 1, so hiding
-        misses cannot add hits up to a trigger.
+        misses cannot add hits up to a trigger. An intent closed and re-created at the same address
+        starts again at <C>last_sequence = 0</C>; readings signed for the closed one are rejected by the
+        creation-time replay floor (<C>last_attestation_ts</C> starts at the creation time), not by the
+        sequence.
       </p>
       <p>
         In <C>@basement-protocol/attester</C>, <C>FileSequenceStore</C> keeps the counters in a JSON file
         (<C>ATTESTER_SEQUENCE_STORE</C>, default <C>.attester-sequences.json</C> in the working directory,
         gitignored). <C>signSnapshotForIntent</C> takes the next number before signing, and the store
-        writes atomically (temp file, fsync, rename) before returning it, so a crash can skip a number
-        but never reuse one. A corrupt file throws. Keep the store with the attester key: if it is lost
-        the attester restarts at 1, and the program rejects those readings for existing intents with{" "}
-        <C>StaleSequence</C>. One process per store file.
+        writes durably (temp file, fsync, rename, fsync of the parent directory) before returning it, so
+        a crash can skip a number but never reuse one. A corrupt file throws. Keep the store with the
+        attester key: if it is lost the attester restarts at 1, and the program rejects those readings
+        for existing intents with <C>StaleSequence</C>. One process per store file: the store takes{" "}
+        <C>&lt;path&gt;.lock</C> (created exclusively, holding the pid) and refuses to run while a live
+        process holds it.
       </p>
 
       <H2 id="source-updated-at">source_updated_at</H2>
@@ -129,11 +134,12 @@ export default function AttestationPage() {
             </li>
             <li>
               next sequence of a run: the cooldown applies (<C>CooldownNotElapsed</C>), a gap longer than
-              the stale window restarts at 1, otherwise +1, capped at <C>required_confirmations</C>.
+              the stale window (<C>max(cooldown x 10, 60 s)</C>) restarts at 1, otherwise +1, capped at{" "}
+              <C>required_confirmations</C>. Both are measured from <C>last_counted_ts</C>.
             </li>
           </ul>
-          Timestamp, price, and <C>last_sequence</C> are stored; <C>last_source_updated_at</C> is stored
-          when the hit counted.
+          Timestamp (<C>last_attestation_ts</C>), price, and <C>last_sequence</C> are stored;{" "}
+          <C>last_source_updated_at</C> and <C>last_counted_ts</C> are stored when the hit counted.
         </li>
       </ol>
 
@@ -219,7 +225,9 @@ const tx = new Transaction().add(ed25519Ix, recordTickIx);
           A reading is accepted only if <C>timestamp</C> is no more than 15 s after the cluster clock, no
           older than <C>max_attestation_age_secs</C> (1 to 60 s; 30 s on devnet), and strictly after the
           intent&apos;s <C>last_attestation_ts</C>. Its CoinGecko <C>source_updated_at</C> must be within
-          900 s of the cluster clock or the reading is a <C>SourceStale</C> miss.
+          900 s of the cluster clock or the reading is a <C>SourceStale</C> miss. Because the timestamp
+          may be up to 15 s ahead (<C>MAX_FUTURE_SKEW_SECS</C>), a reading&apos;s effective freshness
+          can stretch to <C>max_attestation_age_secs</C> + 15 s.
         </p>
       </Callout>
     </Page>

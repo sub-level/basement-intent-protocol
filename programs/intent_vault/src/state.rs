@@ -75,9 +75,13 @@ pub struct IntentV0 {
     /// run (0 until the first). A hit whose source time is not newer is the same underlying
     /// price and does not add a confirmation.
     pub last_source_updated_at: i64,
+    /// Attestation timestamp of the last hit that counted toward a run (a run start or a +1; 0
+    /// until the first). The confirmation cooldown and the stale window are measured from it, so
+    /// same-source hits (recorded, not counted) never move either clock.
+    pub last_counted_ts: i64,
     /// Zeroed space for future fields. A new field must be carved out of this array (shrinking it
     /// by the field's size) so the account size and every existing offset stay the same.
-    pub _reserved: [u8; 64],
+    pub _reserved: [u8; 56],
 }
 
 /// Two-step authority transfer: created by `propose_authority_v0`, consumed by
@@ -88,6 +92,22 @@ pub struct IntentV0 {
 pub struct PendingAuthorityV0 {
     pub config: Pubkey,
     pub new_authority: Pubkey,
+    pub bump: u8,
+    /// Zeroed space for future fields (carve new fields out of it; never grow the account).
+    pub _reserved: [u8; 32],
+}
+
+/// Time-locked attester rotation: created by `propose_attester_v0`, applied by anyone with
+/// `apply_attester_v0` once `eta` has passed, or closed by `cancel_attester_v0`. PDA
+/// `["pending_attester", protocol_config]`, so at most one rotation is pending at a time.
+#[account]
+#[derive(InitSpace)]
+pub struct PendingAttesterV0 {
+    pub config: Pubkey,
+    pub new_attester: Pubkey,
+    /// Unix seconds (cluster clock) from which `apply_attester_v0` succeeds: proposal time +
+    /// `ATTESTER_ROTATION_DELAY_SECS`.
+    pub eta: i64,
     pub bump: u8,
     /// Zeroed space for future fields (carve new fields out of it; never grow the account).
     pub _reserved: [u8; 32],
@@ -217,4 +237,65 @@ pub struct ProtocolAuthorityTransferredV0 {
     pub protocol_config: Pubkey,
     pub previous_authority: Pubkey,
     pub new_authority: Pubkey,
+}
+
+/// Emitted by `update_protocol_v0`: every updatable field before and after the call (equal when
+/// the call left it unchanged).
+#[event]
+pub struct ProtocolConfigUpdatedV0 {
+    pub protocol_config: Pubkey,
+    pub authority: Pubkey,
+    pub previous_treasury_token_owner: Pubkey,
+    pub treasury_token_owner: Pubkey,
+    pub previous_protocol_fee_bps: u16,
+    pub protocol_fee_bps: u16,
+    pub previous_keeper_fee_bps: u16,
+    pub keeper_fee_bps: u16,
+    pub previous_max_attestation_age_secs: i64,
+    pub max_attestation_age_secs: i64,
+    pub previous_paused: bool,
+    pub paused: bool,
+}
+
+/// Emitted by `propose_authority_v0`.
+#[event]
+pub struct AuthorityTransferProposedV0 {
+    pub protocol_config: Pubkey,
+    pub authority: Pubkey,
+    pub new_authority: Pubkey,
+}
+
+/// Emitted by `cancel_authority_transfer_v0`.
+#[event]
+pub struct AuthorityTransferCancelledV0 {
+    pub protocol_config: Pubkey,
+    pub authority: Pubkey,
+    pub cancelled_new_authority: Pubkey,
+}
+
+/// Emitted by `propose_attester_v0`.
+#[event]
+pub struct AttesterRotationProposedV0 {
+    pub protocol_config: Pubkey,
+    pub authority: Pubkey,
+    pub current_attester: Pubkey,
+    pub new_attester: Pubkey,
+    pub eta: i64,
+}
+
+/// Emitted by `apply_attester_v0` when `protocol_config.attester` changes.
+#[event]
+pub struct AttesterRotationAppliedV0 {
+    pub protocol_config: Pubkey,
+    pub caller: Pubkey,
+    pub previous_attester: Pubkey,
+    pub new_attester: Pubkey,
+}
+
+/// Emitted by `cancel_attester_v0`.
+#[event]
+pub struct AttesterRotationCancelledV0 {
+    pub protocol_config: Pubkey,
+    pub authority: Pubkey,
+    pub cancelled_new_attester: Pubkey,
 }

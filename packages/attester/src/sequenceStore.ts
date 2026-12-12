@@ -1,4 +1,12 @@
-import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "fs";
+import {
+  closeSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "fs";
 import { dirname, resolve } from "path";
 import { PublicKey } from "@solana/web3.js";
 
@@ -19,15 +27,77 @@ export interface AttesterSequenceSource {
 
 /**
  * JSON file store: `{ "<intent base58>": "<last signed sequence>" }`. Each `next` reads the file,
- * increments the intent's counter, and writes the whole file atomically (temp file, fsync, rename)
- * before returning, so a crash after `next` returns can skip a number but never reuse one.
- * One process at a time: two attesters sharing a file could reuse a sequence.
+ * increments the intent's counter, and writes the whole file durably (temp file, fsync, rename,
+ * fsync of the directory) before returning, so a crash after `next` returns can skip a number but
+ * never reuse one.
+ *
+ * One process per store: the first read takes `<path>.lock` (created exclusively, holding the
+ * pid). A lock held by a live process is refused; one left by a dead process is replaced; a lock
+ * without a pid is refused (it may be mid-write by another process). Call `lock()` at startup to
+ * refuse to start early, and `close()` on shutdown.
  */
 export class FileSequenceStore implements AttesterSequenceSource {
   readonly path: string;
+  readonly lockPath: string;
+  private locked = false;
 
   constructor(path: string) {
     this.path = resolve(path);
+    this.lockPath = `${this.path}.lock`;
+  }
+
+  /** Takes the store's lock for this process (idempotent). Throws if another live process holds it. */
+  lock(): void {
+    if (this.locked) {
+      return;
+    }
+    // Two attempts: the second follows the removal of a stale lock.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const fd = openSync(this.lockPath, "wx", 0o600);
+        try {
+          writeSync(fd, String(process.pid));
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+        this.locked = true;
+        lockedStores.add(this);
+        return;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw err;
+        }
+      }
+      const holder = this.readLockPid();
+      if (holder === process.pid) {
+        this.locked = true;
+        return;
+      }
+      if (isProcessAlive(holder)) {
+        throw new Error(`Attester sequence store ${this.path} is locked by live process ${holder}`);
+      }
+      unlinkSync(this.lockPath);
+    }
+    throw new Error(`Attester sequence store ${this.path}: could not take ${this.lockPath}`);
+  }
+
+  /** Releases the lock if this process holds it. */
+  close(): void {
+    if (!this.locked) {
+      return;
+    }
+    this.locked = false;
+    lockedStores.delete(this);
+    try {
+      if (this.readLockPid() === process.pid) {
+        unlinkSync(this.lockPath);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw err;
+      }
+    }
   }
 
   /** The last sequence signed for `intent`, or 0n if none. */
@@ -49,7 +119,18 @@ export class FileSequenceStore implements AttesterSequenceSource {
     return next;
   }
 
+  private readLockPid(): number {
+    const raw = readFileSync(this.lockPath, "utf8").trim();
+    if (!/^[1-9][0-9]*$/.test(raw)) {
+      throw new Error(
+        `Attester sequence store lock ${this.lockPath} does not hold a pid; remove it only if no attester is running`
+      );
+    }
+    return Number(raw);
+  }
+
   private read(): Record<string, string> {
+    this.lock();
     let raw: string;
     try {
       raw = readFileSync(this.path, "utf8");
@@ -82,6 +163,31 @@ export class FileSequenceStore implements AttesterSequenceSource {
       closeSync(fd);
     }
     renameSync(tmpPath, this.path);
+    // The rename is durable only once the directory entry is on disk.
+    const dirFd = openSync(dirname(this.path), "r");
+    try {
+      fsyncSync(dirFd);
+    } finally {
+      closeSync(dirFd);
+    }
+  }
+}
+
+/** Stores whose lock this process holds; released when the process exits. */
+const lockedStores = new Set<FileSequenceStore>();
+process.once("exit", () => {
+  for (const store of lockedStores) {
+    store.close();
+  }
+});
+
+/** `kill(pid, 0)` probes without signalling: ESRCH means no such process; EPERM means alive. */
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

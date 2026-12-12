@@ -19,7 +19,7 @@ export default function AccountsPage() {
     <Page
       eyebrow="Developers"
       title="Account layouts"
-      lead="Borsh layouts of the three program accounts. Offsets are bytes from the start of account data, including the 8 byte Anchor discriminator."
+      lead="Borsh layouts of the four program accounts. Offsets are bytes from the start of account data, including the 8 byte Anchor discriminator."
     >
       <H2 id="protocol-config">ProtocolConfigV0</H2>
       <p>
@@ -29,9 +29,9 @@ export default function AccountsPage() {
       <Layout
         fields={[
           ["0", "discriminator", "[u8; 8]", "Anchor account discriminator"],
-          ["8", "authority", "Pubkey", "Signs update_protocol_v0; changed only by the two-step transfer"],
+          ["8", "authority", "Pubkey", "Signs update_protocol_v0 and attester proposals; changed only by the two-step transfer"],
           ["40", "treasury_token_owner", "Pubkey", "Owner of the treasury token account"],
-          ["72", "attester", "Pubkey", "The only key whose readings are accepted"],
+          ["72", "attester", "Pubkey", "The only key whose readings are accepted; changed only by the time-locked rotation"],
           ["104", "protocol_fee_bps", "u16", "At most 100"],
           ["106", "keeper_fee_bps", "u16", "At most 50"],
           ["108", "max_attestation_age_secs", "i64", "1 to 60"],
@@ -68,9 +68,14 @@ export default function AccountsPage() {
           ["165", "min_spend_amount", "u64", "Lowest spend at execution"],
           ["173", "max_spend_amount", "u64", "Highest spend; amount escrowed"],
           ["181", "required_confirmations", "u8", "1 to 5"],
-          ["182", "confirmation_cooldown_secs", "i64", "Min gap between readings"],
-          ["190", "confirmations", "u8", "Readings recorded so far"],
-          ["191", "last_attestation_ts", "i64", "Creation time until the first reading, then the last reading's timestamp"],
+          ["182", "confirmation_cooldown_secs", "i64", "Min gap between counted hits"],
+          ["190", "confirmations", "u8", "Counted hits in the current run"],
+          [
+            "191",
+            "last_attestation_ts",
+            "i64",
+            "Creation time until the first reading, then the last recorded reading's timestamp; replay floor and execute freshness clock",
+          ],
           ["199", "last_attested_price_e8", "u64", "Price of the last reading"],
           ["207", "expires_at", "i64", "Unix seconds"],
           ["215", "status", "enum (u8)", "0 Armed, 1 Executed, 2 Revoked; this program writes only Armed"],
@@ -81,7 +86,13 @@ export default function AccountsPage() {
           ["224 + L", "keeper_fee_bps", "u16", "Keeper fee copied from the config at create; execute charges it"],
           ["226 + L", "last_sequence", "u64", "Sequence of the last accepted reading; 0 until the first"],
           ["234 + L", "last_source_updated_at", "i64", "CoinGecko update time of the last counted hit; 0 until the first"],
-          ["242 + L", "_reserved", "[u8; 64]", "Zeroed space for future fields"],
+          [
+            "242 + L",
+            "last_counted_ts",
+            "i64",
+            "Timestamp of the last counted hit (run start or +1); 0 until the first. The cooldown and stale window run from it",
+          ],
+          ["250 + L", "_reserved", "[u8; 56]", "Zeroed space for future fields"],
         ]}
       />
       <p>
@@ -90,7 +101,7 @@ export default function AccountsPage() {
       </p>
       <Callout title="Adding fields" tone="neutral">
         <p>
-          A new <C>IntentV0</C> or <C>PendingAuthorityV0</C> field must be carved out of{" "}
+          A new <C>IntentV0</C>, <C>PendingAuthorityV0</C>, or <C>PendingAttesterV0</C> field must be carved out of{" "}
           <C>_reserved</C> (shrinking it by the field&apos;s size), so the account size and every
           existing offset stay the same and existing accounts keep deserializing. Growing the account
           strands every existing one: accounts created before the fee, sequence, and source fields were
@@ -112,6 +123,24 @@ export default function AccountsPage() {
           ["40", "new_authority", "Pubkey", "The only key that can accept"],
           ["72", "bump", "u8", "PDA bump"],
           ["73", "_reserved", "[u8; 32]", "Zeroed space for future fields"],
+        ]}
+      />
+
+      <H2 id="pending-attester">PendingAttesterV0</H2>
+      <p>
+        At most one, at PDA <C>[&quot;pending_attester&quot;, protocol_config]</C>, while an attester
+        rotation is pending. Created by <C>propose_attester_v0</C>, closed by{" "}
+        <C>apply_attester_v0</C> or <C>cancel_attester_v0</C>. Size 113 bytes (8 +{" "}
+        <C>INIT_SPACE</C>). Discriminator <C>[20,254,95,159,201,122,138,38]</C>.
+      </p>
+      <Layout
+        fields={[
+          ["0", "discriminator", "[u8; 8]", "Anchor account discriminator"],
+          ["8", "config", "Pubkey", "The ProtocolConfigV0 this rotation is for"],
+          ["40", "new_attester", "Pubkey", "The key apply_attester_v0 sets as protocol_config.attester"],
+          ["72", "eta", "i64", "Unix seconds from which apply succeeds: proposal time + 3600"],
+          ["80", "bump", "u8", "PDA bump"],
+          ["81", "_reserved", "[u8; 32]", "Zeroed space for future fields"],
         ]}
       />
 

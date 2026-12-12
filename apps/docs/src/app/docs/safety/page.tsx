@@ -29,7 +29,9 @@ export default function SafetyPage() {
           <strong>Signed, fresh, bound readings.</strong> Each reading must be signed by the configured
           attester, be no older than the maximum attestation age, be at most 15 s in the future, and be
           bound to this program, this intent, and this asset. CoinGecko&apos;s own update time for the
-          price must be within 900 s, or the reading is a miss.
+          price must be within 900 s, or the reading is a miss. Because a reading&apos;s timestamp may
+          be up to 15 s ahead of the cluster clock (<C>MAX_FUTURE_SKEW_SECS</C>), its effective
+          freshness can stretch to <C>max_attestation_age_secs</C> + 15 s.
         </li>
         <li>
           <strong>No replay.</strong> Each reading&apos;s timestamp must be strictly after the last one
@@ -37,14 +39,16 @@ export default function SafetyPage() {
           Each reading also carries the attester&apos;s per-intent sequence, which must be strictly
           greater than the last one recorded, so a signed reading counts at most once. Execute, revoke,
           and the expired refund close the intent account, and the owner can create a new intent at the
-          same
-          address with the same <C>intent_id</C>. The creation-time rule means a reading signed for the
-          old intent, even one still within the maximum attestation age, cannot count toward the new
-          one.
+          same address with the same <C>intent_id</C>. The new intent restarts at sequence 0, so the
+          sequence alone would not stop old readings; the creation-time rule does: a reading signed for
+          the old intent, even one still within the maximum attestation age, is not newer than the new
+          intent and cannot count toward it.
         </li>
         <li>
           <strong>Spaced confirmations.</strong> Several readings in a row that meet the trigger, at least
-          10 s apart when more than one is required, and a reset if they are too far apart. A signed
+          10 s apart when more than one is required, and a restart at 1 if they are too far apart (more
+          than <C>max(cooldown x 10, 60 s)</C>). Both gaps are measured from the last hit that counted (
+          <C>last_counted_ts</C>), so readings that are recorded without counting never move them. A signed
           reading that misses the trigger or a market guard resets the count to 0. A hit counts only
           when it directly follows the last recorded reading in the attester&apos;s sequence, so a
           keeper that withholds a signed miss leaves a gap and the count restarts at 1. A reading on the
@@ -53,7 +57,8 @@ export default function SafetyPage() {
         </li>
         <li>
           <strong>Safe escrow mints.</strong> Token-2022 mints with a transfer fee, a transfer hook, or a
-          permanent delegate are rejected at create. A fee would leave the escrow short and block its
+          permanent delegate are rejected at create, and so is a mint whose extension data the program
+          cannot parse. A fee would leave the escrow short and block its
           close, a hook could block every payout and refund, and a permanent delegate could move the
           escrowed tokens.
         </li>
@@ -77,6 +82,17 @@ export default function SafetyPage() {
           protocol to a key nobody holds.
         </li>
         <li>
+          <strong>Time-locked attester rotation.</strong> The attester changes only through{" "}
+          <C>propose_attester_v0</C> and, at least one hour later, <C>apply_attester_v0</C>. The proposal
+          emits <C>AttesterRotationProposedV0</C>, so owners and keepers have that hour to see it and
+          revoke. The attester can never be the authority&apos;s key. Pausing stays instant.
+        </li>
+        <li>
+          <strong>Every config change is logged.</strong> <C>update_protocol_v0</C> emits{" "}
+          <C>ProtocolConfigUpdatedV0</C> with each field before and after, and every authority transfer
+          and attester rotation step emits its own event.
+        </li>
+        <li>
           <strong>Checked math.</strong> Fee math widens to 128 bits and fails on overflow.
         </li>
       </ul>
@@ -93,7 +109,8 @@ export default function SafetyPage() {
           CoinGecko reports a wrong price, pool size, or holder share, the program acts on it.
         </li>
         <li>
-          <strong>The authority key.</strong> The authority can rotate the attester, change the treasury
+          <strong>The authority key.</strong> The authority can rotate the attester (with a one-hour
+          delay), change the treasury
           owner, change fees within the caps (for new intents only), change the maximum attestation age
           within 1 to 60 s, pause the protocol, and transfer the authority. Attester, treasury, age, and
           pause changes apply to existing intents. Before mainnet, transfer the authority to a multisig
@@ -103,8 +120,9 @@ export default function SafetyPage() {
           <strong>The attester&apos;s sequence store.</strong> The attester must never sign two readings
           with the same sequence for one intent. The reference attester keeps its counters in a file (
           <C>ATTESTER_SEQUENCE_STORE</C>); losing it makes the program reject that attester&apos;s
-          readings for existing intents (<C>StaleSequence</C>), and two attester processes sharing one
-          file could reuse a number.
+          readings for existing intents (<C>StaleSequence</C>). One process per store file is enforced
+          by a lock file next to it (<C>&lt;store&gt;.lock</C>); two attesters each with their own copy
+          of the store could still reuse a number.
         </li>
       </ul>
 
@@ -125,7 +143,8 @@ export default function SafetyPage() {
         <li>
           <strong>Keeper choice of amount.</strong> The keeper picks <C>spend_amount</C> anywhere from{" "}
           <C>min_spend_amount</C> to <C>max_spend_amount</C>. Set <C>min_spend_amount</C> to the least you
-          want spent. The reference keeper always spends <C>max_spend_amount</C>.
+          want spent; the rest of the escrow is refunded to the owner. The reference keeper always
+          spends <C>max_spend_amount</C>.
         </li>
         <li>
           <strong>Market risk on cg: assets.</strong> <C>cg:</C> intents have no pool, holder, or
@@ -133,7 +152,8 @@ export default function SafetyPage() {
         </li>
         <li>
           <strong>Liveness.</strong> Nothing forces a keeper to run. If no keeper acts, the intent never
-          executes. Expired intents keep their funds in escrow until someone calls{" "}
+          executes. The reference keeper settles in the same transaction as the tick that completes the
+          run, so a complete run never waits on a stale last tick while a keeper is running. Expired intents keep their funds in escrow until someone calls{" "}
           <C>refund_expired_intent_v0</C> (anyone can, including the owner) or the owner revokes.
         </li>
         <li>
@@ -155,8 +175,10 @@ export default function SafetyPage() {
         </li>
         <li>
           <strong>The trigger is not re-checked at execute.</strong> The last confirmation can be up to{" "}
-          <C>max_attestation_age_secs</C> old when the payout runs. The program caps that at 60 s (30 s
-          on devnet).
+          <C>max_attestation_age_secs</C> old when the payout runs, plus up to 15 s of allowed future
+          skew. The program caps the age at 60 s (30 s on devnet). The reference keeper narrows this by
+          sending execute in the same transaction as the tick that completes the run; a different keeper
+          may execute later, within the age limit.
         </li>
         <li>
           <strong>sol: source time is the fetch time.</strong> CoinGecko&apos;s onchain token endpoint
@@ -168,8 +190,16 @@ export default function SafetyPage() {
         <li>
           <strong>One attester key.</strong> Every reading is trusted on the strength of a single key.
           Signatures bind the program id, not the cluster: use a separate attester key per deployment,
-          never the authority or deploy wallet (<C>scripts/devnet-init.ts</C> refuses those), and deploy
-          mainnet under a new program id with a new attester key.
+          never the authority or deploy wallet (the program refuses the authority&apos;s key with{" "}
+          <C>AttesterIsAuthority</C>, and <C>scripts/devnet-init.ts</C> refuses both), and deploy
+          mainnet under a new program id with a new attester key. A stolen attester key can sign
+          readings at once; a compromised authority needs at least an hour to swap in its own attester,
+          and the proposal is public for that hour. Pausing is instant.
+        </li>
+        <li>
+          <strong>One process per sequence store.</strong> The reference attester&apos;s counters live
+          in one file on one machine, guarded by a pid lock file. It does not coordinate several
+          attester hosts; running more than one needs a shared, transactional store.
         </li>
       </ul>
 

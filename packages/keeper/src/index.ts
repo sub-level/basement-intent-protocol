@@ -79,6 +79,118 @@ export function tickMissReason(
   return conditionMet ? null : "TriggerConditionNotMet";
 }
 
+/** The intent fields that decide what `record_tick_v1` does with a hit. */
+export interface TickRunState {
+  confirmations: number;
+  requiredConfirmations: number;
+  lastSequence: bigint;
+  lastSourceUpdatedAt: number;
+  /** Timestamp of the last hit that counted; the cooldown and stale window run from it. */
+  lastCountedTs: number;
+  /** Timestamp of the last recorded reading (hit, same-source hit, or miss); execute freshness. */
+  lastAttestationTs: number;
+  confirmationCooldownSecs: number;
+}
+
+/** Stale window of `record_tick_v1`: max(cooldown * 10, 60) seconds. */
+const MAX_CONFIRMATION_WINDOW_MULTIPLIER = 10;
+const MIN_CONFIRMATION_WINDOW_SECS = 60;
+
+function tickRunState(
+  intent: Awaited<ReturnType<Program<IntentVault>["account"]["intentV0"]["fetch"]>>
+): TickRunState {
+  return {
+    confirmations: intent.confirmations,
+    requiredConfirmations: intent.requiredConfirmations,
+    lastSequence: BigInt(intent.lastSequence.toString()),
+    lastSourceUpdatedAt: Number(intent.lastSourceUpdatedAt.toString()),
+    lastCountedTs: Number(intent.lastCountedTs.toString()),
+    lastAttestationTs: Number(intent.lastAttestationTs.toString()),
+    confirmationCooldownSecs: Number(intent.confirmationCooldownSecs.toString()),
+  };
+}
+
+/**
+ * Mirrors `record_tick_v1` for a hit: the stored `confirmations` after it, or `null` when the
+ * program would reject it (`CooldownNotElapsed`).
+ */
+export function confirmationsAfterHit(
+  run: TickRunState,
+  sequence: bigint,
+  sourceUpdatedAtSecs: number,
+  timestampSecs: number
+): number | null {
+  const continues = run.confirmations > 0 && sequence === run.lastSequence + 1n;
+  if (run.confirmations > 0 && !continues) {
+    return Math.min(1, run.requiredConfirmations);
+  }
+  if (sourceUpdatedAtSecs <= run.lastSourceUpdatedAt) {
+    return run.confirmations;
+  }
+  if (!continues) {
+    return Math.min(1, run.requiredConfirmations);
+  }
+  const elapsed = timestampSecs - run.lastCountedTs;
+  if (elapsed < run.confirmationCooldownSecs) {
+    return null;
+  }
+  const window = Math.max(
+    run.confirmationCooldownSecs * MAX_CONFIRMATION_WINDOW_MULTIPLIER,
+    MIN_CONFIRMATION_WINDOW_SECS
+  );
+  if (elapsed > window) {
+    return Math.min(1, run.requiredConfirmations);
+  }
+  return Math.min(run.confirmations + 1, run.requiredConfirmations);
+}
+
+export type KeeperPlan =
+  /** Sign and record this reading; execute is appended when the hit leaves the run complete. */
+  | { kind: "record" }
+  /** Run complete, last tick still fresh, and this reading cannot be recorded yet: execute alone. */
+  | { kind: "execute" }
+  | { kind: "skip"; why: "miss_without_run" | "same_source" }
+  | { kind: "skip"; why: "cooldown"; cooldownLeftSecs: number };
+
+/**
+ * Decides one keeper step before anything is signed (a signed, unsubmitted reading would leave a
+ * sequence gap). `readingTs` is the timestamp the reading will be signed with.
+ *
+ * A complete run never waits on a stale last tick: the reading is recorded (a same-source hit
+ * too, which refreshes `last_attestation_ts` without counting) and execute follows in the same
+ * transaction. A miss on a complete run is recorded and resets it: the market no longer meets the
+ * trigger.
+ */
+export function planKeeperStep(
+  run: TickRunState,
+  missReason: string | null,
+  sourceUpdatedAtSecs: number,
+  readingTs: number,
+  nowSecs: number,
+  maxAttestationAgeSecs: number
+): KeeperPlan {
+  const complete = run.confirmations >= run.requiredConfirmations;
+  if (missReason !== null) {
+    return run.confirmations === 0 ? { kind: "skip", why: "miss_without_run" } : { kind: "record" };
+  }
+  if (sourceUpdatedAtSecs <= run.lastSourceUpdatedAt) {
+    // Recorded without counting: only worth a sequence and a transaction when it lets execute run.
+    return complete ? { kind: "record" } : { kind: "skip", why: "same_source" };
+  }
+  const sinceCounted = readingTs - run.lastCountedTs;
+  if (run.confirmations > 0 && sinceCounted < run.confirmationCooldownSecs) {
+    if (complete && nowSecs - run.lastAttestationTs <= maxAttestationAgeSecs) {
+      return { kind: "execute" };
+    }
+    return {
+      kind: "skip",
+      why: "cooldown",
+      cooldownLeftSecs: run.confirmationCooldownSecs - sinceCounted,
+    };
+  }
+  return { kind: "record" };
+}
+
 export interface KeeperContext {
   provider: anchor.AnchorProvider;
   program: Program<IntentVault>;
@@ -90,8 +202,9 @@ export interface KeeperContext {
 }
 
 /**
- * Evaluates a single armed IntentV0 PDA against live CoinGecko data and advances it one step
- * (either recording an Ed25519-signed oracle tick or executing settlement). The CoinGecko
+ * Evaluates a single armed IntentV0 PDA against live CoinGecko data and advances it one step:
+ * records an Ed25519-signed oracle tick, and settles in that same transaction when the tick leaves
+ * the run complete (see `planKeeperStep`). The CoinGecko
  * source is resolved from the intent's onchain `asset_id`, so any `sol:` / `cg:` asset works.
  */
 export async function evaluateAndStepIntent(
@@ -156,19 +269,47 @@ export async function evaluateAndStepIntent(
     };
   }
 
-  // Required confirmations met: settle.
-  if (intent.confirmations >= intent.requiredConfirmations) {
-    const [protocolConfigPda] = deriveProtocolConfigPda(program.programId);
-    const config = await program.account.protocolConfigV0.fetch(protocolConfigPda);
-    const mintInfo = await provider.connection.getAccountInfo(intent.escrowMint);
-    if (!mintInfo) {
-      return { ...base, action: "failed", reason: "Escrow mint account not found" };
-    }
-    const tokenProgram = mintInfo.owner;
-    const ata = (owner: PublicKey) =>
-      getAssociatedTokenAddressSync(intent.escrowMint, owner, true, tokenProgram);
+  const [protocolConfigPda] = deriveProtocolConfigPda(program.programId);
+  const config = await program.account.protocolConfigV0.fetch(protocolConfigPda);
+  const maxAgeSecs = Number(config.maxAttestationAgeSecs.toString());
+  const run = tickRunState(intent);
 
-    const txSig = await program.methods
+  // Every step reads CoinGecko, including on a complete run: settlement goes out in the same
+  // transaction as a fresh tick, so execute's freshness check never depends on an old one.
+  const snapshot = await coingecko.fetchSnapshotByAssetId(assetId);
+  if (snapshot.assetId !== assetId) {
+    return { ...base, action: "failed", reason: `Resolved ${snapshot.assetId}, expected ${assetId}` };
+  }
+
+  const missReason = tickMissReason(intent, snapshot, nowSecs);
+  const plan = planKeeperStep(
+    run,
+    missReason,
+    snapshot.sourceUpdatedAtSecs,
+    snapshot.observedAtSecs,
+    nowSecs,
+    maxAgeSecs
+  );
+  if (plan.kind === "skip") {
+    const reason =
+      plan.why === "cooldown"
+        ? `Waiting for confirmation cooldown (${plan.cooldownLeftSecs}s left)`
+        : plan.why === "same_source"
+          ? `CoinGecko has not updated ${assetId} since the last confirmation`
+          : `${missReason} at $${snapshot.priceUsd}; no confirmations to reset`;
+    return { ...base, action: "skipped", reason, snapshot };
+  }
+
+  const mintInfo = await provider.connection.getAccountInfo(intent.escrowMint);
+  if (!mintInfo) {
+    return { ...base, action: "failed", reason: "Escrow mint account not found" };
+  }
+  const tokenProgram = mintInfo.owner;
+  const ata = (owner: PublicKey) =>
+    getAssociatedTokenAddressSync(intent.escrowMint, owner, true, tokenProgram);
+  // The keeper always spends max_spend_amount; execute refunds the rest of the escrow to the owner.
+  const executeIx = () =>
+    program.methods
       .executeIntentV0({ spendAmount: intent.maxSpendAmount })
       // `intent` seeds reference its own stored fields, so it is passed explicitly.
       .accountsPartial({
@@ -182,62 +323,14 @@ export async function evaluateAndStepIntent(
         keeperTokenAccount: ata(keeperKeypair.publicKey),
         tokenProgram,
       })
-      .signers([keeperKeypair])
-      .rpc();
+      .instruction();
+  const settled = `Settled ${intent.maxSpendAmount.toString()} base units atomically onchain`;
 
-    return {
-      ...base,
-      action: "executed",
-      reason: `Settled ${intent.maxSpendAmount.toString()} base units atomically onchain`,
-      txSignature: txSig,
-    };
-  }
-
-  const snapshot = await coingecko.fetchSnapshotByAssetId(assetId);
-  if (snapshot.assetId !== assetId) {
-    return { ...base, action: "failed", reason: `Resolved ${snapshot.assetId}, expected ${assetId}` };
-  }
-
-  // Every reading the attester signs takes the next sequence, so a hit that follows a signed but
-  // unsubmitted miss restarts at 1 onchain: misses no longer need to be submitted to stop
-  // separated hits from adding up. A miss is still submitted when confirmations > 0 so the
-  // onchain count reads 0; with confirmations == 0 it is not signed at all.
-  const missReason = tickMissReason(intent, snapshot, nowSecs);
-  if (missReason !== null && intent.confirmations === 0) {
-    return {
-      ...base,
-      action: "skipped",
-      reason: `${missReason} at $${snapshot.priceUsd}; no confirmations to reset`,
-      snapshot,
-    };
-  }
-
-  // A hit on the same CoinGecko update as the last counted hit is recorded onchain without
-  // adding a confirmation: do not spend a sequence or a transaction on it.
-  if (
-    missReason === null &&
-    new BN(snapshot.sourceUpdatedAtSecs).lte(intent.lastSourceUpdatedAt)
-  ) {
-    return {
-      ...base,
-      action: "skipped",
-      reason: `CoinGecko has not updated ${assetId} since the last confirmation`,
-      snapshot,
-    };
-  }
-
-  // A hit after the first confirmation must respect the cooldown, and is not signed until it can
-  // be submitted (a signed, unsubmitted hit would leave a sequence gap and restart the run).
-  // A miss is never delayed.
-  const lastTs = Number(intent.lastAttestationTs.toString());
-  const cooldown = Number(intent.confirmationCooldownSecs.toString());
-  if (missReason === null && intent.confirmations > 0 && nowSecs - lastTs < cooldown) {
-    return {
-      ...base,
-      action: "skipped",
-      reason: `Waiting for confirmation cooldown (${cooldown - (nowSecs - lastTs)}s left)`,
-      snapshot,
-    };
+  if (plan.kind === "execute") {
+    const txSig = await provider.sendAndConfirm(new Transaction().add(await executeIx()), [
+      keeperKeypair,
+    ]);
+    return { ...base, action: "executed", reason: settled, txSignature: txSig, snapshot };
   }
 
   const bundle = signSnapshotForIntent(
@@ -256,9 +349,35 @@ export async function evaluateAndStepIntent(
     })
     .instruction();
 
+  // Execute rides in the same transaction when this hit leaves the run complete. record_tick
+  // checks the Ed25519 instruction immediately before it, so the order is fixed:
+  // [Ed25519 verify, record_tick_v1, execute_intent_v0]. A run the program would restart (gap,
+  // stale window) gets the tick alone, since a failing execute would revert it.
+  const confirmationsAfter =
+    missReason === null
+      ? confirmationsAfterHit(
+          run,
+          BigInt(bundle.attestation.sequence.toString()),
+          snapshot.sourceUpdatedAtSecs,
+          Number(bundle.attestation.timestamp.toString())
+        )
+      : 0;
+  const executeAfter = confirmationsAfter !== null && confirmationsAfter >= run.requiredConfirmations;
   const tx = new Transaction().add(bundle.ed25519Instruction, recordTickIx);
+  if (executeAfter) {
+    tx.add(await executeIx());
+  }
   const txSig = await provider.sendAndConfirm(tx, [keeperKeypair]);
 
+  if (executeAfter) {
+    return {
+      ...base,
+      action: "executed",
+      reason: `Recorded CoinGecko reading at $${snapshot.priceUsd} (sequence ${bundle.attestation.sequence.toString()}) and settled ${intent.maxSpendAmount.toString()} base units in the same transaction`,
+      txSignature: txSig,
+      snapshot,
+    };
+  }
   if (missReason !== null) {
     return {
       ...base,

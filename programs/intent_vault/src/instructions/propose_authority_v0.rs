@@ -2,7 +2,7 @@ use anchor_lang::prelude::*;
 
 use crate::constants::{PENDING_AUTHORITY_SEED, PROTOCOL_CONFIG_SEED};
 use crate::errors::IntentError;
-use crate::state::{PendingAuthorityV0, ProtocolConfigV0};
+use crate::state::{AuthorityTransferProposedV0, PendingAuthorityV0, ProtocolConfigV0};
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
 pub struct ProposeAuthorityArgsV0 {
@@ -52,6 +52,11 @@ pub fn handler(ctx: Context<ProposeAuthorityV0>, args: ProposeAuthorityArgsV0) -
             _reserved: [0u8; 32],
         });
 
+    emit!(AuthorityTransferProposedV0 {
+        protocol_config: ctx.accounts.protocol_config.key(),
+        authority: ctx.accounts.authority.key(),
+        new_authority: args.new_authority,
+    });
     msg!("authority transfer proposed");
     Ok(())
 }

@@ -7,6 +7,15 @@ pub const INTENT_SEED: &[u8] = b"intent";
 /// Seed prefix for the `PendingAuthorityV0` PDA: `["pending_authority", protocol_config]`.
 pub const PENDING_AUTHORITY_SEED: &[u8] = b"pending_authority";
 
+/// Seed prefix for the `PendingAttesterV0` PDA: `["pending_attester", protocol_config]`.
+pub const PENDING_ATTESTER_SEED: &[u8] = b"pending_attester";
+
+/// Delay (seconds, 3_600 = 1 hour) between `propose_attester_v0` and the earliest
+/// `apply_attester_v0`. A compromised authority cannot swap in its own price signer instantly:
+/// keepers, owners, and monitors get an hour to see the `AttesterRotationProposedV0` event and
+/// revoke. Pausing stays instant for emergencies.
+pub const ATTESTER_ROTATION_DELAY_SECS: i64 = 3_600;
+
 /// Seed prefix for an intent's token escrow PDA: `["escrow", intent_pubkey]`.
 pub const ESCROW_SEED: &[u8] = b"escrow";
 

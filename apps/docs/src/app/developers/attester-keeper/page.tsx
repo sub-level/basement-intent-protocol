@@ -29,7 +29,11 @@ export default function AttesterKeeperPage() {
           ],
           [
             <C key="n">new FileSequenceStore(path)</C>,
-            "Per-intent sequence counters in a JSON file: next(intent) returns last + 1 (1 for a new intent) after an atomic write (temp file, fsync, rename); current(intent) returns the last signed value or 0. A corrupt file throws",
+            "Per-intent sequence counters in a JSON file: next(intent) returns last + 1 (1 for a new intent) after a durable write (temp file, fsync, rename, fsync of the parent directory); current(intent) returns the last signed value or 0. A corrupt file throws",
+          ],
+          [
+            <C key="n">store.lock() / store.close()</C>,
+            "lock() takes <path>.lock, created exclusively and holding this process's pid; it is also taken on the first read. A lock held by a live pid is refused, a lock left by a dead pid is replaced, and a lock without a pid is refused. close() releases it; it is also released when the process exits",
           ],
           [
             <C key="n">loadSequenceStoreFromEnv()</C>,
@@ -53,9 +57,13 @@ export default function AttesterKeeperPage() {
       </p>
       <p>
         The sequence contract: for each intent the attester&apos;s counter starts at 1 and grows by 1
-        for every reading it signs, hit or miss, and no number is signed twice. Run one attester process
-        per store file, and keep the file with the attester key: if it is lost, the program rejects the
-        restarted counter for existing intents with <C>StaleSequence</C>. See{" "}
+        for every reading it signs, hit or miss, and no number is signed twice. One process per store
+        file is enforced by the lock (the keeper CLI calls <C>lock()</C> at startup and refuses to start
+        while another live process holds it). Keep the file with the attester key: if it is lost, the program rejects the
+        restarted counter for existing intents with <C>StaleSequence</C>. An intent re-created at the
+        same address (same owner and <C>intent_id</C>) starts again at <C>last_sequence = 0</C>; what
+        rejects readings signed for the closed one is its creation-time replay floor (
+        <C>last_attestation_ts</C> starts at the creation time). See{" "}
         <a href="/developers/attestation#sequence">attestation format</a>.
       </p>
       <Code
@@ -82,6 +90,18 @@ npx tsx packages/attester/src/cli.ts cg:pax-gold
           [<C key="n">KeeperContext</C>, "{ provider, program, coingecko, attesterKeypair, sequenceStore, keeperKeypair }"],
           [<C key="n">tickMissReason(intent, snapshot, nowSecs)</C>, "The program's miss reason for a snapshot (SourceStale, then the guards, then the trigger), or null for a hit"],
           [
+            <C key="n">planKeeperStep(run, missReason, sourceUpdatedAtSecs, readingTs, nowSecs, maxAttestationAgeSecs)</C>,
+            "Decides the step before anything is signed: { kind: \"record\" }, { kind: \"execute\" } (execute alone), or { kind: \"skip\", why } with why miss_without_run, same_source, or cooldown (with cooldownLeftSecs)",
+          ],
+          [
+            <C key="n">confirmationsAfterHit(run, sequence, sourceUpdatedAtSecs, timestampSecs)</C>,
+            "Mirrors record_tick_v1 for a hit: the stored confirmations after it, or null when the program would reject it with CooldownNotElapsed",
+          ],
+          [
+            <C key="n">TickRunState</C>,
+            "{ confirmations, requiredConfirmations, lastSequence, lastSourceUpdatedAt, lastCountedTs, lastAttestationTs, confirmationCooldownSecs }",
+          ],
+          [
             <C key="n">KeeperStepResult</C>,
             "{ intentPubkey, assetId?, action (skipped, tick_recorded, miss_recorded, executed, refunded, failed), reason, txSignature?, snapshot? }",
           ],
@@ -97,32 +117,48 @@ npx tsx packages/attester/src/cli.ts cg:pax-gold
           not called.
         </li>
         <li>
-          If confirmations have reached the requirement, call <C>execute_intent_v0</C> with{" "}
-          <C>spend_amount = max_spend_amount</C>, using associated token accounts for destination, owner,
-          treasury, and keeper.
+          Fetch a snapshot for the intent&apos;s asset id, also when the run is already complete, and
+          check it like the program does: source age (900 s), pool liquidity, top 10 holder share, mint
+          and freeze authority flags, then the trigger.
         </li>
         <li>
-          Fetch a snapshot for the intent&apos;s asset id and check it like the program does: source age
-          (900 s), pool liquidity, top 10 holder share, mint and freeze authority flags, then the trigger.
+          Plan the step with <C>planKeeperStep</C> before signing anything, since a signed but unsent
+          reading would leave a sequence gap and restart the count:
+          <ul>
+            <li>
+              Miss with <C>confirmations</C> at 0: skip, so no sequence is used. Miss with{" "}
+              <C>confirmations</C> above 0 (a complete run too): record it alone, which resets the count
+              to 0 (<C>action: &quot;miss_recorded&quot;</C>). A miss is never held back by the cooldown.
+            </li>
+            <li>
+              Hit whose <C>sourceUpdatedAtSecs</C> is not newer than <C>last_source_updated_at</C>: on
+              a complete run, record it (not counted, but it refreshes <C>last_attestation_ts</C>) and
+              execute; otherwise skip.
+            </li>
+            <li>
+              Hit with a newer source inside the cooldown since <C>last_counted_ts</C>: on a complete
+              run whose last recorded reading is still within <C>max_attestation_age_secs</C>, send{" "}
+              <C>execute_intent_v0</C> alone; otherwise skip and wait.
+            </li>
+            <li>Any other hit: record it.</li>
+          </ul>
         </li>
         <li>
-          On a miss with <C>confirmations</C> at 0: skip without signing, so no sequence is used. With
-          the sequence check, an unsubmitted miss no longer lets separate hits add up; the keeper still
-          signs and sends a miss when <C>confirmations</C> is above 0, so the stored count reads 0 (
-          <C>action: &quot;miss_recorded&quot;</C>). A miss is never held back by the cooldown.
+          To record, take the next sequence, sign, and send one transaction:{" "}
+          <C>[Ed25519 verify, record_tick_v1]</C>. When <C>confirmationsAfterHit</C> says the run is
+          complete after the tick, <C>execute_intent_v0</C> is appended:{" "}
+          <C>[Ed25519 verify, record_tick_v1, execute_intent_v0]</C>{" "}
+          (<C>action: &quot;executed&quot;</C>). Execute&apos;s freshness check then always passes, since the tick in the same transaction
+          just set <C>last_attestation_ts</C>. A hit the program would restart (sequence gap, or past the
+          stale window) is sent without execute, so a failing execute never reverts the tick. Otherwise
+          the result is <C>action: &quot;tick_recorded&quot;</C>, with the count read back from the
+          intent account.
         </li>
         <li>
-          On a hit whose <C>sourceUpdatedAtSecs</C> is not newer than the intent&apos;s{" "}
-          <C>last_source_updated_at</C>: skip; the program would record it without counting it.
-        </li>
-        <li>
-          On a hit while the cooldown since the last reading has not passed: skip before signing. A
-          signed but unsent hit would leave a sequence gap and restart the count.
-        </li>
-        <li>
-          Take the next sequence, sign, and send the Ed25519 check and <C>record_tick_v1</C> in one
-          transaction (<C>action: &quot;tick_recorded&quot;</C>). The reported count is read back from
-          the intent account.
+          Execute is called with <C>spend_amount = max_spend_amount</C>, using associated token
+          accounts for destination, owner, treasury, and keeper. The program accepts any spend from{" "}
+          <C>min_spend_amount</C> to <C>max_spend_amount</C> and refunds the rest of the escrow to the
+          owner.
         </li>
       </ol>
       <Code
@@ -135,8 +171,8 @@ npx tsx packages/keeper/src/cli.ts step <intent pubkey>    # step one intent
       />
       <p>
         The CLI runs one pass and exits, printing results as JSON. Schedule it yourself to run
-        repeatedly. Because each reading must be fresh and spaced by the cooldown, an intent needs
-        several passes to execute.
+        repeatedly. Counted hits must be spaced by the cooldown, so an intent with more than one
+        required confirmation needs several passes; the pass that completes the run also settles it.
       </p>
 
       <H2 id="env">Environment variables</H2>

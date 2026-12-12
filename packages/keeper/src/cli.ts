@@ -46,12 +46,16 @@ async function main() {
   const idl = JSON.parse(readFileSync(idlPath, "utf8")) as IntentVault;
   const program = new anchor.Program<IntentVault>(idl, provider);
 
+  // One process per sequence store: refuse to start while another live process holds its lock.
+  const sequenceStore = loadSequenceStoreFromEnv();
+  sequenceStore.lock();
+
   const ctx: KeeperContext = {
     provider,
     program,
     coingecko: new CoinGeckoAttesterClient(loadCoinGeckoConfigFromEnv()),
     attesterKeypair,
-    sequenceStore: loadSequenceStoreFromEnv(),
+    sequenceStore,
     keeperKeypair,
   };
 

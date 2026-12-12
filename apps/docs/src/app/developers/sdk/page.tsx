@@ -84,11 +84,12 @@ const tx = new Transaction().add(instruction);
         wrap
         rows={[
           [<C key="n">INTENT_VAULT_PROGRAM_ID</C>, "The program id as a PublicKey"],
-          [<C key="n">PROTOCOL_CONFIG_SEED, INTENT_SEED, ESCROW_SEED, PENDING_AUTHORITY_SEED</C>, "Seed buffers"],
+          [<C key="n">PROTOCOL_CONFIG_SEED, INTENT_SEED, ESCROW_SEED, PENDING_AUTHORITY_SEED, PENDING_ATTESTER_SEED</C>, "Seed buffers"],
           [<C key="n">deriveProtocolConfigPda(programId?)</C>, "Returns [pda, bump]"],
           [<C key="n">deriveIntentPda(owner, intentId, programId?)</C>, "Returns [pda, bump]; intentId is BN or bigint"],
           [<C key="n">deriveEscrowPda(intent, programId?)</C>, "Returns [pda, bump]"],
           [<C key="n">derivePendingAuthorityPda(programId?)</C>, "PendingAuthorityV0 PDA [\"pending_authority\", protocol_config]; returns [pda, bump]"],
+          [<C key="n">derivePendingAttesterPda(programId?)</C>, "PendingAttesterV0 PDA [\"pending_attester\", protocol_config]; returns [pda, bump]"],
         ]}
       />
       <h3>create_intent_v0 (src/createIntent.ts)</h3>
@@ -134,7 +135,7 @@ const tx = new Transaction().add(instruction);
       <p>
         The SDK has builders only for <C>create_intent_v0</C>, <C>record_tick_v1</C>, and the Ed25519
         check. For <C>execute_intent_v0</C>, <C>revoke_intent_v0</C>,{" "}
-        <C>refund_expired_intent_v0</C>, and the protocol and authority instructions, use an Anchor <C>Program</C> with the generated IDL, as the keeper and{" "}
+        <C>refund_expired_intent_v0</C>, and the protocol, authority, and attester rotation instructions, use an Anchor <C>Program</C> with the generated IDL, as the keeper and{" "}
         <C>scripts/devnet-init.ts</C> do:
       </p>
       <Code

@@ -18,6 +18,7 @@ export default function GuardrailsPage() {
           ["Token-2022 escrow mint has no transfer fee extension", <C key="e">MintTransferFeeNotSupported</C>],
           ["Token-2022 escrow mint has no transfer hook extension", <C key="e">MintTransferHookNotSupported</C>],
           ["Token-2022 escrow mint has no permanent delegate extension", <C key="e">MintPermanentDelegateNotSupported</C>],
+          ["Token-2022 escrow mint extension data can be parsed", <C key="e">UnsupportedMintExtension</C>],
           ["Destination owner is not the all-zero key", <C key="e">InvalidPubkey</C>],
           ["Target price is above zero", <C key="e">ZeroTargetPrice</C>],
           ["Max spend is above zero", <C key="e">ZeroSpendAmount</C>],
@@ -122,30 +123,34 @@ export default function GuardrailsPage() {
         <li>
           <strong>Same CoinGecko update.</strong> If the reading&apos;s <C>source_updated_at</C> is not
           newer than the last counted hit&apos;s, it is the same price seen again: it is recorded (its
-          timestamp and sequence become the new floor) but the count does not change, and the event has{" "}
-          <C>same_source = true</C>.
+          timestamp and sequence become the new floor) but the count does not change, the cooldown and
+          stale window clocks do not move, and the event has <C>same_source = true</C>.
         </li>
         <li>
-          <strong>No run yet</strong> (count 0): the hit becomes confirmation 1, with no cooldown.
+          <strong>No run yet</strong> (count 0): the hit becomes confirmation 1, with no cooldown. Its
+          timestamp is stored as <C>last_counted_ts</C>.
         </li>
         <li>
-          <strong>Next reading of a run:</strong> the cooldown below applies, then +1.
+          <strong>Next reading of a run:</strong> the cooldown below applies, then +1, and its timestamp
+          becomes <C>last_counted_ts</C>.
         </li>
       </ul>
       <Table
         head={["Check", "Error"]}
         rows={[
           [
-            "After the first confirmation, at least confirmation_cooldown_secs since the last reading",
+            "After the first confirmation, at least confirmation_cooldown_secs since the last counted hit (last_counted_ts)",
             <C key="e">CooldownNotElapsed</C>,
           ],
         ]}
       />
       <p>
-        If the time since the last reading is longer than the larger of 10 times the cooldown or 60
+        If the time since the last counted hit is longer than the larger of 10 times the cooldown or 60
         seconds, the count restarts: this reading becomes confirmation 1. This stops an old reading from
         pairing with a short glitch days later. A hit adds 1 and the count stops at{" "}
-        <C>required_confirmations</C>.
+        <C>required_confirmations</C>. Same-source hits and misses never move{" "}
+        <C>last_counted_ts</C>; every recorded reading moves <C>last_attestation_ts</C>, the replay floor
+        and the clock execute checks.
       </p>
 
       <H2 id="execute">When an intent executes</H2>
@@ -173,7 +178,9 @@ export default function GuardrailsPage() {
           Execution relies on the readings already recorded. It does not take a new price. The only
           market link at execution is that the last recorded reading is still within the maximum
           attestation age (at most 60 s by the program&apos;s cap, 30 s on devnet), so the trigger can
-          be up to that old when the payout happens.
+          be up to that old when the payout happens, plus up to 15 s because a reading&apos;s timestamp
+          may be that far ahead of the cluster clock. The reference keeper sends execute in the same
+          transaction as the tick that completes the run.
         </p>
       </Callout>
 

@@ -28,6 +28,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { IntentVault } from "../target/types/intent_vault";
+import { TEST_ATTESTER } from "./shared_attester";
 import { FileSequenceStore } from "../packages/attester/src";
 import type { CoinGeckoAttesterClient, MarketSnapshot } from "../packages/attester/src";
 import { evaluateAndStepIntent } from "../packages/keeper/src";
@@ -35,6 +36,7 @@ import {
   buildEd25519AttestationIx,
   deriveEscrowPda,
   deriveIntentPda,
+  derivePendingAttesterPda,
   derivePendingAuthorityPda,
   deriveProtocolConfigPda,
   hashAssetId,
@@ -72,7 +74,7 @@ describe("intent_vault — adversarial security test suite", () => {
   const authority = (provider.wallet as anchor.Wallet).payer;
 
   const attacker = Keypair.generate();
-  const secAttester = Keypair.generate();
+  const secAttester = TEST_ATTESTER;
   const destinationOwner = Keypair.generate();
   const treasuryOwner = Keypair.generate();
   const keeper = Keypair.generate();
@@ -115,9 +117,9 @@ describe("intent_vault — adversarial security test suite", () => {
     throw new Error(`Block time for ${signature} not found at confirmed commitment`);
   }
 
-  /** Polls until the cluster clock is strictly past `ts`. */
-  async function waitForClusterAfter(ts: number): Promise<void> {
-    for (let attempt = 0; attempt < 40; attempt++) {
+  /** Polls until the cluster clock is strictly past `ts` (gives up after `attempts` * 500 ms). */
+  async function waitForClusterAfter(ts: number, attempts = 40): Promise<void> {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       if ((await clusterNow()) > ts) {
         return;
       }
@@ -215,7 +217,6 @@ describe("intent_vault — adversarial security test suite", () => {
       await program.methods
         .updateProtocolV0({
           treasuryTokenOwner: treasuryOwner.publicKey,
-          attester: secAttester.publicKey,
           protocolFeeBps: null,
           keeperFeeBps: null,
           maxAttestationAgeSecs: null,
@@ -273,12 +274,11 @@ describe("intent_vault — adversarial security test suite", () => {
     );
   });
 
-  it("blocks non-authority from rotating attester or pausing protocol, and blocks zero pubkeys", async () => {
+  it("blocks non-authority pausing and zero pubkeys; an update emits every field before and after", async () => {
     await expectFailure(
       program.methods
         .updateProtocolV0({
           treasuryTokenOwner: null,
-          attester: attacker.publicKey,
           protocolFeeBps: null,
           keeperFeeBps: null,
           maxAttestationAgeSecs: null,
@@ -286,14 +286,14 @@ describe("intent_vault — adversarial security test suite", () => {
         })
         .accounts({ authority: attacker.publicKey })
         .signers([attacker])
-        .rpc()
+        .rpc(),
+      "UnauthorizedAuthority"
     );
 
     await expectFailure(
       program.methods
         .updateProtocolV0({
-          treasuryTokenOwner: null,
-          attester: PublicKey.default,
+          treasuryTokenOwner: PublicKey.default,
           protocolFeeBps: null,
           keeperFeeBps: null,
           maxAttestationAgeSecs: null,
@@ -303,6 +303,40 @@ describe("intent_vault — adversarial security test suite", () => {
         .rpc(),
       "InvalidPubkey"
     );
+
+    const before = await program.account.protocolConfigV0.fetch(protocolConfigPda);
+    const setMaxAge = (maxAttestationAgeSecs: BN) =>
+      program.methods
+        .updateProtocolV0({
+          treasuryTokenOwner: null,
+          protocolFeeBps: null,
+          keeperFeeBps: null,
+          maxAttestationAgeSecs,
+          paused: null,
+        })
+        .accounts({ authority: authority.publicKey })
+        .rpc();
+    const sig = await setMaxAge(new BN(45));
+    try {
+      const events = await eventsOf(sig);
+      expect(events.length).to.equal(1);
+      expect(events[0].name).to.equal("protocolConfigUpdatedV0");
+      const e = events[0].data;
+      expect(e.protocolConfig.toBase58()).to.equal(protocolConfigPda.toBase58());
+      expect(e.authority.toBase58()).to.equal(authority.publicKey.toBase58());
+      expect(e.previousTreasuryTokenOwner.toBase58()).to.equal(before.treasuryTokenOwner.toBase58());
+      expect(e.treasuryTokenOwner.toBase58()).to.equal(before.treasuryTokenOwner.toBase58());
+      expect(e.previousProtocolFeeBps).to.equal(before.protocolFeeBps);
+      expect(e.protocolFeeBps).to.equal(before.protocolFeeBps);
+      expect(e.previousKeeperFeeBps).to.equal(before.keeperFeeBps);
+      expect(e.keeperFeeBps).to.equal(before.keeperFeeBps);
+      expect(e.previousMaxAttestationAgeSecs.toString()).to.equal(before.maxAttestationAgeSecs.toString());
+      expect(e.maxAttestationAgeSecs.toString()).to.equal("45");
+      expect(e.previousPaused).to.equal(false);
+      expect(e.paused).to.equal(false);
+    } finally {
+      await setMaxAge(before.maxAttestationAgeSecs);
+    }
   });
 
   it("blocks cross-intent Ed25519 signature replay, dust griefing, account substitution, and unauthorized revoke", async () => {
@@ -464,7 +498,6 @@ describe("intent_vault — adversarial security test suite", () => {
     await program.methods
       .updateProtocolV0({
         treasuryTokenOwner: null,
-        attester: null,
         protocolFeeBps: null,
         keeperFeeBps: null,
         maxAttestationAgeSecs: null,
@@ -511,7 +544,6 @@ describe("intent_vault — adversarial security test suite", () => {
     await program.methods
       .updateProtocolV0({
         treasuryTokenOwner: null,
-        attester: null,
         protocolFeeBps: null,
         keeperFeeBps: null,
         maxAttestationAgeSecs: null,
@@ -1211,7 +1243,6 @@ describe("intent_vault — adversarial security test suite", () => {
         program.methods
           .updateProtocolV0({
             treasuryTokenOwner: null,
-            attester: null,
             protocolFeeBps,
             keeperFeeBps,
             maxAttestationAgeSecs: null,
@@ -1303,6 +1334,173 @@ describe("intent_vault — adversarial security test suite", () => {
       expect((await eventsOf(newSig))[0].data.sameSource).to.equal(false);
 
       await revoke(intent);
+    });
+
+    it("a same-source hit does not move the cooldown clock: hit(t), same source at t+5, new source at t+10 counts (cooldown 10)", async () => {
+      const { intent, createdAt } = await createGuarded(new BN(508), 3, 10);
+      const t = Math.max(await clusterNow(), createdAt + 1);
+
+      await recordTick(intent, assetHash, hit(t));
+      let stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(1);
+      expect(stored.lastCountedTs.toString()).to.equal(t.toString());
+
+      // Same CoinGecko update 5 s later: recorded (replay floor moves), not counted (cooldown clock stays).
+      await recordTick(intent, assetHash, { ...hit(t + 5), sourceUpdatedAt: new BN(t) });
+      stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(1);
+      expect(stored.lastAttestationTs.toString()).to.equal((t + 5).toString());
+      expect(stored.lastCountedTs.toString()).to.equal(t.toString());
+
+      // New update at t+10: 10 s after the last counted hit, only 5 s after the last reading.
+      const sig = await recordTick(intent, assetHash, hit(t + 10));
+      stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(2);
+      expect(stored.lastCountedTs.toString()).to.equal((t + 10).toString());
+      expect(stored.lastAttestationTs.toString()).to.equal((t + 10).toString());
+      expect(stored.lastSequence.toString()).to.equal("3");
+      const events = await eventsOf(sig);
+      expect(events[0].name).to.equal("intentTickRecordedV0");
+      expect(events[0].data.confirmations).to.equal(2);
+      expect(events[0].data.sameSource).to.equal(false);
+
+      await revoke(intent);
+    });
+
+    it("same-source hits do not keep a run alive: hit(t), same source at t+90, new source at t+101 restarts at 1 (window 100 s)", async () => {
+      // cooldown 10 -> stale window max(10 * 10, 60) = 100 s, measured from the last counted hit.
+      const { intent, createdAt } = await createGuarded(new BN(509), 3, 10);
+      const t = Math.max(await clusterNow(), createdAt + 1);
+      await recordTick(intent, assetHash, hit(t));
+      expect((await program.account.intentV0.fetch(intent)).confirmations).to.equal(1);
+
+      // Readings may be up to 15 s ahead of the cluster clock: t+101 is submittable once the
+      // cluster passes t+86. Waits about 90 s.
+      await waitForClusterAfter(t + 88, 240);
+      await recordTick(intent, assetHash, { ...hit(t + 90), sourceUpdatedAt: new BN(t) });
+      let stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(1);
+      expect(stored.lastAttestationTs.toString()).to.equal((t + 90).toString());
+      expect(stored.lastCountedTs.toString()).to.equal(t.toString());
+
+      // 11 s after the same-source reading, but 101 s > 100 s after the last counted hit.
+      const sig = await recordTick(intent, assetHash, hit(t + 101));
+      stored = await program.account.intentV0.fetch(intent);
+      expect(stored.confirmations).to.equal(1);
+      expect(stored.lastCountedTs.toString()).to.equal((t + 101).toString());
+      expect(stored.lastSourceUpdatedAt.toString()).to.equal((t + 101).toString());
+      expect(stored.lastSequence.toString()).to.equal("3");
+      const events = await eventsOf(sig);
+      expect(events[0].name).to.equal("intentTickRecordedV0");
+      expect(events[0].data.confirmations).to.equal(1);
+      expect(events[0].data.sameSource).to.equal(false);
+
+      await revoke(intent);
+    });
+
+    it("keeper settles a complete run whose last tick is stale: [Ed25519, record_tick_v1, execute_intent_v0] in one transaction, for a same-source and a new-source reading", async () => {
+      const a = await createGuarded(new BN(510), 2, 10);
+      const b = await createGuarded(new BN(511), 2, 10);
+      const t = Math.max(await clusterNow(), a.createdAt + 1, b.createdAt + 1);
+      for (const intent of [a.intent, b.intent]) {
+        await recordTick(intent, assetHash, hit(t));
+      }
+      await waitForClusterAfter(t + 9);
+      const t2 = Math.max(await clusterNow(), t + 10);
+      for (const intent of [a.intent, b.intent]) {
+        await recordTick(intent, assetHash, hit(t2));
+        const stored = await program.account.intentV0.fetch(intent);
+        expect(stored.confirmations).to.equal(2);
+        expect(stored.lastAttestationTs.toString()).to.equal(t2.toString());
+      }
+
+      const snapshotAt = (observedAtSecs: number, sourceUpdatedAtSecs: number): MarketSnapshot => ({
+        assetId,
+        symbol: "JUP",
+        name: "Jupiter",
+        priceUsd: 95,
+        priceE8: new BN("9500000000"),
+        poolLiquidityUsd: 500_000,
+        poolLiquidityUsdE2: new BN(50_000_000),
+        volume24hUsd: 0,
+        top10HolderBps: 1500,
+        mintAuthorityActive: false,
+        freezeAuthorityActive: false,
+        securityFlags: 0,
+        gtScore: null,
+        observedAtSecs,
+        sourceUpdatedAtSecs,
+        sourceUpdatedAtIsFetchTime: false,
+        source: "coingecko_onchain_solana",
+      });
+      const step = (intentPubkey: PublicKey, snapshot: MarketSnapshot) =>
+        evaluateAndStepIntent({
+          provider,
+          program,
+          coingecko: {
+            fetchSnapshotByAssetId: async (id: string) => {
+              expect(id).to.equal(assetId);
+              return snapshot;
+            },
+          } as unknown as CoinGeckoAttesterClient,
+          attesterKeypair: secAttester,
+          sequenceStore,
+          keeperKeypair: keeper,
+          intentPubkey,
+        });
+      const balances = async () => ({
+        dest: (await getAccount(provider.connection, destAta)).amount,
+        treasury: (await getAccount(provider.connection, treasuryAta)).amount,
+        keeper: (await getAccount(provider.connection, keeperAta)).amount,
+      });
+
+      const config = await program.account.protocolConfigV0.fetch(protocolConfigPda);
+      const setMaxAge = (maxAttestationAgeSecs: BN) =>
+        program.methods
+          .updateProtocolV0({
+            treasuryTokenOwner: null,
+            protocolFeeBps: null,
+            keeperFeeBps: null,
+            maxAttestationAgeSecs,
+            paused: null,
+          })
+          .accounts({ authority: authority.publicKey })
+          .rpc();
+      await setMaxAge(new BN(5));
+      try {
+        // Past the 5 s max age and the 10 s cooldown since the last counted hit.
+        await waitForClusterAfter(t2 + 10);
+        // Execute alone is stuck on the stale tick.
+        await expectFailure(execute(a.intent), "StaleAttestation");
+
+        for (const [intent, sourceOf, sameSource] of [
+          [a.intent, () => t2, true],
+          [b.intent, (now: number) => now, false],
+        ] as Array<[PublicKey, (now: number) => number, boolean]>) {
+          const now = await clusterNow();
+          const before = await balances();
+          const result = await step(intent, snapshotAt(now, sourceOf(now)));
+          expect(result.action).to.equal("executed");
+          expect(result.reason).to.equal(
+            "Recorded CoinGecko reading at $95 (sequence 3) and settled 1000000 base units in the same transaction"
+          );
+          expect(await provider.connection.getAccountInfo(intent)).to.equal(null);
+          const after = await balances();
+          // Fees fixed at create (25 / 10 bps): protocol 2_500, keeper 1_000, net 996_500.
+          expect((after.dest - before.dest).toString()).to.equal("996500");
+          expect((after.treasury - before.treasury).toString()).to.equal("2500");
+          expect((after.keeper - before.keeper).toString()).to.equal("1000");
+          const events = await eventsOf(result.txSignature!);
+          expect(events.map((e) => e.name)).to.deep.equal(["intentTickRecordedV0", "intentExecutedV0"]);
+          expect(events[0].data.confirmations).to.equal(2);
+          expect(events[0].data.sameSource).to.equal(sameSource);
+          expect(events[0].data.sequence.toString()).to.equal("3");
+          expect(events[1].data.spendAmount.toString()).to.equal("1000000");
+          expect(events[1].data.refundAmount.toString()).to.equal("0");
+        }
+      } finally {
+        await setMaxAge(config.maxAttestationAgeSecs);
+      }
     });
 
     it("saturates confirmations at required_confirmations instead of counting past it", async () => {
@@ -1418,7 +1616,6 @@ describe("intent_vault — adversarial security test suite", () => {
       program.methods
         .updateProtocolV0({
           treasuryTokenOwner: null,
-          attester: null,
           protocolFeeBps: null,
           keeperFeeBps: null,
           maxAttestationAgeSecs: new BN(maxAttestationAgeSecs),
@@ -1521,7 +1718,6 @@ describe("intent_vault — adversarial security test suite", () => {
         program.methods
           .updateProtocolV0({
             treasuryTokenOwner: null,
-            attester: null,
             protocolFeeBps: null,
             keeperFeeBps: null,
             maxAttestationAgeSecs: null,
@@ -1623,7 +1819,6 @@ describe("intent_vault — adversarial security test suite", () => {
       program.methods
         .updateProtocolV0({
           treasuryTokenOwner: null,
-          attester: null,
           protocolFeeBps: null,
           keeperFeeBps: null,
           maxAttestationAgeSecs: null,
@@ -1645,7 +1840,13 @@ describe("intent_vault — adversarial security test suite", () => {
       await expectFailure(propose(authority, PublicKey.default), "InvalidPubkey");
       expect(await provider.connection.getAccountInfo(pendingPda)).to.equal(null);
 
-      await propose(authority, newAuthority.publicKey);
+      const proposeSig = await propose(authority, newAuthority.publicKey);
+      const proposed = await eventsOf(proposeSig);
+      expect(proposed.length).to.equal(1);
+      expect(proposed[0].name).to.equal("authorityTransferProposedV0");
+      expect(proposed[0].data.protocolConfig.toBase58()).to.equal(protocolConfigPda.toBase58());
+      expect(proposed[0].data.authority.toBase58()).to.equal(authority.publicKey.toBase58());
+      expect(proposed[0].data.newAuthority.toBase58()).to.equal(newAuthority.publicKey.toBase58());
       const pending = await program.account.pendingAuthorityV0.fetch(pendingPda);
       expect(pending.config.toBase58()).to.equal(protocolConfigPda.toBase58());
       expect(pending.newAuthority.toBase58()).to.equal(newAuthority.publicKey.toBase58());
@@ -1656,7 +1857,12 @@ describe("intent_vault — adversarial security test suite", () => {
       await expectFailure(accept(attacker, authority.publicKey), "UnauthorizedPendingAuthority");
       await expectFailure(cancel(attacker), "UnauthorizedAuthority");
 
-      await cancel(authority);
+      const cancelSig = await cancel(authority);
+      const cancelled = await eventsOf(cancelSig);
+      expect(cancelled.length).to.equal(1);
+      expect(cancelled[0].name).to.equal("authorityTransferCancelledV0");
+      expect(cancelled[0].data.authority.toBase58()).to.equal(authority.publicKey.toBase58());
+      expect(cancelled[0].data.cancelledNewAuthority.toBase58()).to.equal(newAuthority.publicKey.toBase58());
       expect(await provider.connection.getAccountInfo(pendingPda)).to.equal(null);
       await expectFailure(accept(newAuthority, authority.publicKey), "AccountNotInitialized");
       const config = await program.account.protocolConfigV0.fetch(protocolConfigPda);
@@ -1689,6 +1895,109 @@ describe("intent_vault — adversarial security test suite", () => {
       config = await program.account.protocolConfigV0.fetch(protocolConfigPda);
       expect(config.authority.toBase58()).to.equal(authority.publicKey.toBase58());
       expect(await provider.connection.getAccountInfo(pendingPda)).to.equal(null);
+    });
+  });
+
+  describe("time-locked attester rotation", () => {
+    const newAttester = Keypair.generate();
+    let pendingAttesterPda: PublicKey;
+    /** `8 + PendingAttesterV0::INIT_SPACE` = 8 + 32 + 32 + 8 + 1 + 32. */
+    const PENDING_ATTESTER_SIZE = 113;
+
+    const proposeAttester = (signer: Keypair, proposed: PublicKey) =>
+      program.methods
+        .proposeAttesterV0({ newAttester: proposed })
+        .accounts({ authority: signer.publicKey })
+        .signers([signer])
+        .rpc();
+    const applyAttester = (caller: Keypair) =>
+      program.methods
+        .applyAttesterV0()
+        .accounts({ caller: caller.publicKey, authority: authority.publicKey })
+        .signers([caller])
+        .rpc();
+    const cancelAttester = (signer: Keypair) =>
+      program.methods
+        .cancelAttesterV0()
+        .accounts({ authority: signer.publicKey })
+        .signers([signer])
+        .rpc();
+
+    before(() => {
+      [pendingAttesterPda] = derivePendingAttesterPda(program.programId);
+    });
+
+    it("rejects a non-authority proposal, the default pubkey, and the authority's own key", async () => {
+      await expectFailure(proposeAttester(attacker, attacker.publicKey), "UnauthorizedAuthority");
+      await expectFailure(proposeAttester(authority, PublicKey.default), "InvalidPubkey");
+      await expectFailure(proposeAttester(authority, authority.publicKey), "AttesterIsAuthority");
+      expect(await provider.connection.getAccountInfo(pendingAttesterPda)).to.equal(null);
+    });
+
+    it("stores an eta one hour after the proposal; apply before it fails and leaves the attester; only the authority cancels", async () => {
+      const sig = await proposeAttester(authority, newAttester.publicKey);
+      const proposedAt = await blockTimeOf(sig);
+      const pending = await program.account.pendingAttesterV0.fetch(pendingAttesterPda);
+      expect(pending.config.toBase58()).to.equal(protocolConfigPda.toBase58());
+      expect(pending.newAttester.toBase58()).to.equal(newAttester.publicKey.toBase58());
+      // ATTESTER_ROTATION_DELAY_SECS = 3_600.
+      expect(pending.eta.toString()).to.equal((proposedAt + 3600).toString());
+      expect(pending.reserved).to.deep.equal(new Array(32).fill(0));
+      const pendingInfo = (await provider.connection.getAccountInfo(pendingAttesterPda))!;
+      expect(pendingInfo.data.length).to.equal(PENDING_ATTESTER_SIZE);
+      expect(pendingInfo.lamports).to.equal(
+        await provider.connection.getMinimumBalanceForRentExemption(PENDING_ATTESTER_SIZE)
+      );
+      const proposed = await eventsOf(sig);
+      expect(proposed.length).to.equal(1);
+      expect(proposed[0].name).to.equal("attesterRotationProposedV0");
+      expect(proposed[0].data.authority.toBase58()).to.equal(authority.publicKey.toBase58());
+      expect(proposed[0].data.currentAttester.toBase58()).to.equal(secAttester.publicKey.toBase58());
+      expect(proposed[0].data.newAttester.toBase58()).to.equal(newAttester.publicKey.toBase58());
+      expect(proposed[0].data.eta.toString()).to.equal((proposedAt + 3600).toString());
+
+      // One rotation at a time.
+      await expectFailure(proposeAttester(authority, attacker.publicKey), "already in use");
+
+      // Permissionless apply, but not before the eta (the localnet clock cannot be moved an hour;
+      // the after-eta path is covered by the Rust unit tests in attester_rotation.rs).
+      await expectFailure(applyAttester(attacker), "AttesterRotationNotReady");
+      let config = await program.account.protocolConfigV0.fetch(protocolConfigPda);
+      expect(config.attester.toBase58()).to.equal(secAttester.publicKey.toBase58());
+
+      await expectFailure(cancelAttester(attacker), "UnauthorizedAuthority");
+      const pendingLamports = await provider.connection.getBalance(pendingAttesterPda);
+      const cancelSig = await cancelAttester(authority);
+      expect(await provider.connection.getAccountInfo(pendingAttesterPda)).to.equal(null);
+      // The closed PDA's rent goes to the authority (fee payer, account 0), nothing else.
+      // (`eventsOf` waits until the transaction is queryable.)
+      const cancelled = await eventsOf(cancelSig);
+      const cancelTx = (await provider.connection.getTransaction(cancelSig, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+      }))!;
+      const keys = cancelTx.transaction.message.staticAccountKeys.map((k) => k.toBase58());
+      expect(keys[0]).to.equal(authority.publicKey.toBase58());
+      const pdaIndex = keys.indexOf(pendingAttesterPda.toBase58());
+      expect(cancelTx.meta!.preBalances[pdaIndex]).to.equal(pendingLamports);
+      expect(cancelTx.meta!.postBalances[pdaIndex]).to.equal(0);
+      // Bounds, not equality: on solana-test-validator the provider wallet's recorded delta runs a
+      // few dozen lamports above `rent - fee` (observed +24 and +30), credited outside this
+      // instruction. Every other account in the transaction is unchanged.
+      const authorityDelta = cancelTx.meta!.postBalances[0] - cancelTx.meta!.preBalances[0];
+      expect(authorityDelta).to.be.at.least(pendingLamports - cancelTx.meta!.fee);
+      expect(authorityDelta).to.be.at.most(pendingLamports);
+      for (let i = 1; i < keys.length; i++) {
+        if (i !== pdaIndex) {
+          expect(cancelTx.meta!.postBalances[i]).to.equal(cancelTx.meta!.preBalances[i]);
+        }
+      }
+      expect(cancelled.length).to.equal(1);
+      expect(cancelled[0].name).to.equal("attesterRotationCancelledV0");
+      expect(cancelled[0].data.cancelledNewAttester.toBase58()).to.equal(newAttester.publicKey.toBase58());
+      await expectFailure(applyAttester(attacker), "AccountNotInitialized");
+      config = await program.account.protocolConfigV0.fetch(protocolConfigPda);
+      expect(config.attester.toBase58()).to.equal(secAttester.publicKey.toBase58());
     });
   });
 });

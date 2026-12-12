@@ -96,7 +96,12 @@ fn require_supported_escrow_mint(escrow_mint: &AccountInfo) -> Result<()> {
     }
     let mint_data = escrow_mint.try_borrow_data()?;
     let mint_state = StateWithExtensions::<Token2022Mint>::unpack(&mint_data)?;
-    for extension in mint_state.get_extension_types()? {
+    // An extension area this program cannot parse is rejected by name: it could hold any of the
+    // extensions below.
+    let extension_types = mint_state
+        .get_extension_types()
+        .map_err(|_| error!(IntentError::UnsupportedMintExtension))?;
+    for extension in extension_types {
         match extension {
             ExtensionType::TransferFeeConfig => {
                 return err!(IntentError::MintTransferFeeNotSupported)
@@ -230,7 +235,8 @@ pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result
         // The attester's per-intent sequence starts at 1, so every first reading is > 0.
         last_sequence: 0,
         last_source_updated_at: 0,
-        _reserved: [0u8; 64],
+        last_counted_ts: 0,
+        _reserved: [0u8; 56],
     });
 
     transfer_checked(
