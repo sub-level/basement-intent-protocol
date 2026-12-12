@@ -14,3 +14,6 @@ dist/
 # Attester per-intent sequence counters (ATTESTER_SEQUENCE_STORE)
 .attester-sequences.json
 .attester-sequences.json.lock
+
+# Devnet e2e scratch keys and sequence stores (scripts/devnet-e2e.ts)
+.e2e-keys/
