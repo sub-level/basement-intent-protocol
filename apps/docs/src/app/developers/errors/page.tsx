@@ -59,7 +59,8 @@ const ERRORS: readonly (readonly [number, string, string])[] = [
   [6051, "WrongFundingMode", "an escrow-mode instruction (execute_intent_v0, revoke_intent_v0, refund_expired_intent_v0) on an intent whose funding_mode is not 0, or a delegated instruction (execute_, revoke_, expire_delegated_intent_v0) on an intent whose funding_mode is not 1. An escrow instruction on a delegated intent usually fails earlier with Anchor's AccountNotInitialized (3012), because the intent has no escrow token account"],
   [6052, "InsufficientOwnerBalance", "create_delegated_intent_v0 when the owner's token account holds less than max_spend_amount"],
   [6053, "DelegationMissing", "execute_delegated_intent_v0 when the owner's token account does not name the owner spender PDA as its delegate, or its delegated_amount is below spend_amount. The intent stays Armed"],
-  [6054, "DelegatedFundsUnavailable", "execute_delegated_intent_v0 when the owner's token account balance is below spend_amount. The intent stays Armed"],
+  [6054, "DelegatedFundsUnavailable", "execute_delegated_intent_v0 when the owner's token account balance is below spend_amount, for example after another of the owner's delegated orders on the mint fired first (open orders can add up to more than the balance). The intent stays Armed"],
+  [6055, "OwnerTokenAccountNotAta", "create_delegated_intent_v0, execute_delegated_intent_v0, or revoke_delegated_intent_v0 when owner_token_account is not the owner's associated token account for escrow_mint and token_program"],
 ];
 
 export default function ErrorsPage() {
@@ -79,7 +80,7 @@ export default function ErrorsPage() {
       <p>
         Each handler returns the first check that fails. In <C>create_intent_v0</C>, the escrow mint
         extension check runs first (after the pause check), and field checks run before asset id validation, so an intent with both a zero target price and a bad asset id fails
-        with <C>ZeroTargetPrice</C>. <C>create_delegated_intent_v0</C> runs the same checks in the same order, then <C>InsufficientOwnerBalance</C>. <C>execute_delegated_intent_v0</C> runs the <C>execute_intent_v0</C> checks first, then <C>DelegationMissing</C> (delegate, then allowance), then <C>DelegatedFundsUnavailable</C>. The order for <C>record_tick_v1</C> is on the{" "}
+        with <C>ZeroTargetPrice</C>. <C>create_delegated_intent_v0</C> runs the same checks in the same order, then <C>InsufficientOwnerBalance</C>; its <C>OwnerTokenAccountNotAta</C> is an account constraint, checked before any of them (as in execute and revoke). <C>execute_delegated_intent_v0</C> runs the mint extension screen, then the <C>execute_intent_v0</C> checks, then <C>DelegationMissing</C> (delegate, then allowance), then <C>DelegatedFundsUnavailable</C>. The order for <C>record_tick_v1</C> is on the{" "}
         <a href="/docs/guardrails#tick">guardrails</a> page.
       </p>
 

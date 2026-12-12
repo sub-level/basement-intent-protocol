@@ -14,7 +14,8 @@ use crate::state::{
 /// Without the owner's signature the token approval cannot change, so the owner's token account
 /// may keep an allowance above `reserved_total`. That allowance only lets the spender PDA move
 /// funds for the owner's remaining open delegated intents, which `execute_delegated_intent_v0`
-/// bounds to each intent's spend; the owner's next delegated create or revoke resets it.
+/// bounds to each intent's spend; the owner's next delegated create, or a revoke the token program
+/// accepts (see `resync_spender_approval`), resets it.
 #[derive(Accounts)]
 pub struct ExpireDelegatedIntentV0<'info> {
     pub caller: Signer<'info>,

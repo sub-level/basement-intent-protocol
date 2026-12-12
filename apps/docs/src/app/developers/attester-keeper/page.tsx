@@ -107,7 +107,11 @@ npx tsx packages/attester/src/cli.ts cg:pax-gold
           ],
           [
             <C key="n">delegatedFundingProblem(account, ownerSpender, spendAmount)</C>,
-            "Mirrors execute_delegated_intent_v0's funding checks on the owner's token account: why spendAmount cannot be pulled now (missing account, another delegate, allowance too low, balance too low), or null",
+            "Mirrors execute_delegated_intent_v0's funding checks on the owner's token account, plus the token program's frozen-account refusal: { kind, detail } saying why spendAmount cannot be pulled now (kind missing, frozen, unapproved for another delegate or an allowance too low, or balance), or null. account is null only when the account does not exist",
+          ],
+          [
+            <C key="n">fundingProblemAllowsTicks(kind)</C>,
+            "true only for balance: the keeper keeps recording ticks for an order short only on balance, and reports missing, frozen, or unapproved accounts without recording",
           ],
           [<C key="n">DELEGATED_FUNDING_ERRORS</C>, "[\"DelegatedFundsUnavailable\", \"DelegationMissing\"]"],
           [<C key="n">UNDERFUNDED_REASON_PREFIX</C>, "\"underfunded / approval missing\""],
@@ -151,13 +155,14 @@ npx tsx packages/attester/src/cli.ts cg:pax-gold
           </ul>
         </li>
         <li>
-          Delegated intents only: before signing, read the owner&apos;s associated token account and
+          Delegated intents only: before signing, read the owner&apos;s associated token account (
+          <C>getAccountInfo</C>: <C>null</C> means it does not exist; an RPC error fails the step) and
           check it with <C>delegatedFundingProblem</C> for <C>max_spend_amount</C>. If there is a
-          problem and the plan is to execute, or the run is already complete, return{" "}
-          <C>action: &quot;underfunded&quot;</C> with a reason starting{" "}
-          <C>underfunded / approval missing</C>, without signing or sending anything. If the run is
-          not complete yet, the tick is still recorded (without execute), so the run keeps building and
-          the order can fire as soon as the owner tops up or re-approves. The intent stays Armed and is
+          problem and the plan is to execute, the run is already complete, or the account is missing,
+          frozen, or unapproved, return <C>action: &quot;underfunded&quot;</C> with a reason starting{" "}
+          <C>underfunded / approval missing</C>, without signing or sending anything. If only the
+          balance is short and the run is not complete yet, the tick is still recorded (without
+          execute), so the run keeps building and the order can fire as soon as the owner tops up. The intent stays Armed and is
           stepped again on every scan until it expires, at most one report per scan. If execute still
           fails with <C>DelegatedFundsUnavailable</C> or <C>DelegationMissing</C> (the funds moved
           after the check), the step also returns <C>underfunded</C>.

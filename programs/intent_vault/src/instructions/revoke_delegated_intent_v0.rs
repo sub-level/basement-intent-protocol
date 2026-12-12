@@ -2,16 +2,23 @@ use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
 
 use crate::constants::{FUNDING_MODE_DELEGATED, INTENT_SEED, SPENDER_SEED};
-use crate::delegation::{release_reservation, resync_spender_approval, OwnerApproval};
+use crate::delegation::{
+    is_owner_ata, release_reservation, resync_spender_approval, OwnerApproval,
+};
 use crate::errors::IntentError;
 use crate::state::{
     IntentRevokedV0, IntentStatus, IntentV0, OwnerSpenderUpdatedV0, OwnerSpenderV0,
 };
 
-/// The owner cancels an Armed delegated intent: the intent closes (rent to the owner), its
-/// `max_spend_amount` leaves `reserved_total`, and the approval drops to the new `reserved_total`
-/// (or is revoked at 0). Works while the protocol is paused. If the owner's token account
-/// currently approves some other delegate, that approval is left as it is.
+/// The owner cancels an Armed delegated intent: the intent always closes (rent to the owner) and
+/// its `max_spend_amount` always leaves `reserved_total`. Works while the protocol is paused. The
+/// owner token account must be the owner's associated token account (`OwnerTokenAccountNotAta`).
+///
+/// The approval is then set to the new `reserved_total` (revoked at 0), which can also raise an
+/// allowance the owner lowered by hand. It is left as it is when the account approves some other
+/// delegate, when the account is frozen, or when Token-2022 CPI Guard is on and other orders stay
+/// open (see `resync_spender_approval`): the leftover allowance can then only serve the owner's
+/// other open delegated orders.
 #[derive(Accounts)]
 pub struct RevokeDelegatedIntentV0<'info> {
     #[account(mut)]
@@ -42,6 +49,12 @@ pub struct RevokeDelegatedIntentV0<'info> {
         token::mint = escrow_mint,
         token::authority = owner,
         token::token_program = token_program,
+        constraint = is_owner_ata(
+            &owner_token_account.key(),
+            &owner.key(),
+            &escrow_mint.key(),
+            &token_program.key(),
+        ) @ IntentError::OwnerTokenAccountNotAta,
     )]
     pub owner_token_account: Box<InterfaceAccount<'info, TokenAccount>>,
 

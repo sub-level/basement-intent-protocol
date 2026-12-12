@@ -19,7 +19,7 @@ export default function FundingModesPage() {
           [
             "At create",
             "max_spend_amount moves from the owner's token account into an escrow token account owned by the intent",
-            "No tokens move. The wallet must hold max_spend_amount now. The token account approves the owner's spender PDA for the sum of max_spend_amount over the owner's open delegated orders on that mint",
+            "No tokens move. The owner's associated token account (ATA) for the mint must hold max_spend_amount now. It approves the owner's spender PDA for the sum of max_spend_amount over the owner's open delegated orders on that mint",
           ],
           [
             "Fire",
@@ -29,14 +29,14 @@ export default function FundingModesPage() {
           [
             "Where the payment comes from",
             "The escrow; the unspent rest is refunded to the owner",
-            "The owner's token account, signed by the spender PDA; nothing to refund",
+            "The owner's associated token account, signed by the spender PDA; nothing to refund",
           ],
           ["Cancel", <C key="c">revoke_intent_v0</C>, <C key="d">revoke_delegated_intent_v0</C>],
           ["After expiry (anyone)", <C key="c">refund_expired_intent_v0</C>, <C key="d">expire_delegated_intent_v0</C>],
           [
             "Can the order fail to fire for lack of funds?",
             "No: the funds are locked in the escrow",
-            "Yes, if the wallet no longer holds the amount or the approval was replaced. The intent stays Armed and can fire later",
+            "Yes, if the wallet no longer holds the amount (also because another of the owner's orders spent it first), the approval was replaced, or the account is frozen. The intent stays Armed and can fire later",
           ],
           [
             "Rent the owner pays",
@@ -65,8 +65,19 @@ export default function FundingModesPage() {
         orders on that mint, this one included. Wallets show this as a token approval (delegate) for
         that amount. The first delegated order on a mint also creates the spender account; the owner
         pays its rent once and the program never closes it. Cancelling (
-        <C>revoke_delegated_intent_v0</C>) lowers the approval to what the remaining orders reserve, or
-        clears it when none remain.
+        <C>revoke_delegated_intent_v0</C>) sets the approval to what the remaining orders reserve, or
+        clears it when none remain (with the exceptions under{" "}
+        <a href="#revoke-approval">Revoke and the approval</a>).
+      </p>
+
+      <H3 id="ata">The owner&apos;s associated token account</H3>
+      <p>
+        Keep-in-wallet orders always use the owner&apos;s associated token account (ATA) for the mint
+        and its token program. <C>create_delegated_intent_v0</C>, <C>execute_delegated_intent_v0</C> and{" "}
+        <C>revoke_delegated_intent_v0</C> reject any other token account of the owner with{" "}
+        <C>OwnerTokenAccountNotAta</C>. The approval and the reservations therefore describe one account,
+        and a keeper that derives the ATA (as the reference keeper does) always finds the funds. Escrow
+        mode still accepts any token account of the owner for the mint.
       </p>
 
       <H2 id="spender">One spender per owner and mint</H2>
@@ -80,8 +91,18 @@ export default function FundingModesPage() {
       <p>
         The program signs as the spender only in <C>execute_delegated_intent_v0</C>, for an Armed
         delegated intent whose owner and mint are the spender&apos;s seeds, moving at most that
-        intent&apos;s <C>max_spend_amount</C> from a token account of that owner to the intent&apos;s
+        intent&apos;s <C>max_spend_amount</C> from that owner&apos;s associated token account to the intent&apos;s
         fixed destination owner and the fee accounts at the intent&apos;s fixed rates.
+      </p>
+
+      <H3 id="over-commitment">Orders can add up to more than the balance</H3>
+      <p>
+        Create checks the balance against that one order&apos;s <C>max_spend_amount</C>, not against the
+        orders already open, and nothing is set aside. The owner&apos;s open delegated orders on a mint
+        can together reserve more than the wallet holds (for example, three orders of 100 on a wallet of
+        100). The approval covers the sum, but the balance covers only some of them. The first order to
+        fire wins and spends from the wallet. The others stay Armed, and each one&apos;s execute fails
+        with <C>DelegatedFundsUnavailable</C> until the wallet holds its amount again or it expires.
       </p>
 
       <H2 id="what-can-go-wrong">What can go wrong in keep-in-wallet mode</H2>
@@ -122,6 +143,29 @@ export default function FundingModesPage() {
             "Same as above",
           ],
           [
+            "Another of the owner's delegated orders fired first and left too little",
+            <span key="a">
+              Execute fails with <C>DelegatedFundsUnavailable</C>. The intent stays Armed.
+            </span>,
+            "Top up, or revoke the orders the wallet can no longer cover",
+          ],
+          [
+            "The owner's token account is frozen (by the mint's freeze authority)",
+            <span key="a">
+              The token program refuses the transfer, so execute fails. The intent stays Armed. Revoke
+              still closes the intent and releases its reservation, but leaves the approval as it is (the
+              token program refuses approval changes on a frozen account).
+            </span>,
+            "Only the freeze authority can thaw the account; until then the order cannot fill",
+          ],
+          [
+            "The order names a token account other than the owner's ATA",
+            <span key="a">
+              Create, execute and revoke fail with <C>OwnerTokenAccountNotAta</C>.
+            </span>,
+            "Use the owner's associated token account for the mint",
+          ],
+          [
             "The order expires unfilled",
             <span key="a">
               Anyone (the reference keeper does it) calls <C>expire_delegated_intent_v0</C>, which closes
@@ -132,9 +176,12 @@ export default function FundingModesPage() {
         ]}
       />
       <p>
-        On <C>DelegatedFundsUnavailable</C> and <C>DelegationMissing</C> the reference keeper reports{" "}
-        <C>underfunded / approval missing</C> and checks the intent again on every scan until it fires
-        or expires.
+        The reference keeper checks the owner&apos;s ATA before it signs anything. When the account is
+        missing, frozen, does not approve the spender, or holds too little, it reports{" "}
+        <C>underfunded / approval missing</C> with the reason and checks the intent again on every scan
+        until it fires or expires. It keeps recording readings (paying their fees) only while the
+        balance alone is short and the run is not yet complete, so the order can fire as soon as the
+        wallet is topped up. A missing, frozen, or unapproved account gets no readings until fixed.
       </p>
 
       <H3 id="leftover-allowance">Leftover allowance</H3>
@@ -145,14 +192,37 @@ export default function FundingModesPage() {
         spender can only be used by <C>execute_delegated_intent_v0</C> for the owner&apos;s other open
         delegated orders on that mint, each bounded by its own <C>max_spend_amount</C>, destination, and
         fees. When no order is open, no instruction can use it. The owner&apos;s next delegated create
-        or revoke on the mint sets the approval back to <C>reserved_total</C>.
+        on the mint, or a revoke that can change the approval (below), sets it back to{" "}
+        <C>reserved_total</C>.
       </p>
 
-      <H3 id="revoke-approval">Revoke and someone else&apos;s approval</H3>
+      <H3 id="revoke-approval">Revoke and the approval</H3>
       <p>
-        <C>revoke_delegated_intent_v0</C> changes the approval only when the spender PDA is the token
-        account&apos;s current delegate. If another app holds the delegate slot, revoke closes the intent
-        and releases its reservation but leaves that app&apos;s approval untouched.
+        <C>revoke_delegated_intent_v0</C> always closes the intent and releases its reservation. It then
+        sets the approval to the new <C>reserved_total</C> (clears it at 0), except in these cases, where
+        it leaves the approval as it is:
+      </p>
+      <ul>
+        <li>
+          Another app holds the delegate slot: that app&apos;s approval is not ours to change.
+        </li>
+        <li>The owner&apos;s token account is frozen: the token program refuses approve and revoke.</li>
+        <li>
+          Token-2022 CPI Guard is on and other delegated orders stay open: the token program refuses an
+          approve made through a program. (With no order left, revoke clears the approval: CPI Guard
+          allows a revoke.)
+        </li>
+      </ul>
+      <p>
+        When the approval is left above <C>reserved_total</C> this way, the leftover can only serve the
+        owner&apos;s other open delegated orders on the mint, as described under{" "}
+        <a href="#leftover-allowance">Leftover allowance</a>.
+      </p>
+      <p>
+        Setting the approval to <C>reserved_total</C> can also raise it. If the owner lowered the
+        allowance by hand (approving the spender for less than its open orders reserve), revoking one
+        order approves the spender again for everything the remaining orders reserve. To keep a lower
+        allowance, revoke the orders it should no longer cover, then lower it again.
       </p>
 
       <H3 id="cpi-guard">Token-2022 CPI Guard</H3>
@@ -161,6 +231,12 @@ export default function FundingModesPage() {
         approve made through a program, so <C>create_delegated_intent_v0</C> fails. It also refuses a
         transfer the owner authorizes through a program, so escrow-mode <C>create_intent_v0</C> fails
         too. The owner must turn CPI Guard off for that account to create either kind of order.
+      </p>
+      <p>
+        Turning CPI Guard on after creating keep-in-wallet orders does not stop them: execute moves
+        the tokens as the approved delegate, which CPI Guard allows. Revoke still closes the order and
+        releases its reservation. While other orders stay open it cannot lower the approval, so the
+        approval stays at its old amount and only serves those orders; revoking the last one clears it.
       </p>
 
       <H2 id="copy">What the app should tell users</H2>
@@ -174,6 +250,11 @@ export default function FundingModesPage() {
           <strong>Choosing keep-in-wallet:</strong> &quot;Your {"{token}"} stays in your wallet. You
           approve this protocol to spend up to {"{total}"} {"{token}"} for your open orders. Keep at
           least {"{amount}"} in this wallet, or the order can&apos;t fill.&quot;
+        </li>
+        <li>
+          <strong>Orders above the balance:</strong> &quot;Your open orders on {"{token}"} add up to{" "}
+          {"{total}"}, more than the {"{balance}"} in your wallet. Whichever fills first is paid; the
+          others wait until your wallet holds enough again.&quot;
         </li>
         <li>
           <strong>Approval warning:</strong> &quot;A wallet can approve only one app at a time for each

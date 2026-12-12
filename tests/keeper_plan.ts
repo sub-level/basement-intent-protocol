@@ -5,6 +5,7 @@ import { Keypair } from "@solana/web3.js";
 import {
   confirmationsAfterHit,
   delegatedFundingProblem,
+  fundingProblemAllowsTicks,
   planKeeperStep,
   TickRunState,
 } from "../packages/keeper/src";
@@ -102,13 +103,15 @@ describe("keeper step plan", () => {
   });
 
   describe("delegatedFundingProblem", () => {
-    // Mirrors execute_delegated_intent_v0's checks, in its order: delegate, allowance, balance.
+    // Mirrors execute_delegated_intent_v0's checks, in its order: delegate, allowance, balance;
+    // a frozen account (refused by the token program) comes first.
     const spender = Keypair.generate().publicKey;
     const otherApp = Keypair.generate().publicKey;
-    const account = (amount: bigint, delegate: typeof spender | null, delegatedAmount: bigint) => ({
+    const account = (amount: bigint, delegate: typeof spender | null, delegatedAmount: bigint, isFrozen = false) => ({
       amount,
       delegate,
       delegatedAmount,
+      isFrozen,
     });
 
     it("is null when the spender is approved for the spend and the balance covers it (boundaries included)", () => {
@@ -116,26 +119,48 @@ describe("keeper step plan", () => {
       expect(delegatedFundingProblem(account(500n, spender, 900n), spender, 100n)).to.equal(null);
     });
 
-    it("names the program error the execute would hit", () => {
-      expect(delegatedFundingProblem(null, spender, 100n)).to.equal(
-        "the owner's token account does not exist (DelegationMissing)"
-      );
-      expect(delegatedFundingProblem(account(100n, null, 0n), spender, 100n)).to.equal(
-        "the owner's token account no longer approves the owner spender (DelegationMissing)"
-      );
-      expect(delegatedFundingProblem(account(100n, otherApp, 100n), spender, 100n)).to.equal(
-        "the owner's token account no longer approves the owner spender (DelegationMissing)"
-      );
-      expect(delegatedFundingProblem(account(100n, spender, 99n), spender, 100n)).to.equal(
-        "the approval covers 99 of 100 base units (DelegationMissing)"
-      );
-      expect(delegatedFundingProblem(account(99n, spender, 100n), spender, 100n)).to.equal(
-        "the owner's token account holds 99 of 100 base units (DelegatedFundsUnavailable)"
-      );
+    it("names the problem and the program error the execute would hit", () => {
+      expect(delegatedFundingProblem(null, spender, 100n)).to.deep.equal({
+        kind: "missing",
+        detail: "the owner's token account does not exist (DelegationMissing)",
+      });
+      expect(delegatedFundingProblem(account(100n, null, 0n), spender, 100n)).to.deep.equal({
+        kind: "unapproved",
+        detail: "the owner's token account no longer approves the owner spender (DelegationMissing)",
+      });
+      expect(delegatedFundingProblem(account(100n, otherApp, 100n), spender, 100n)).to.deep.equal({
+        kind: "unapproved",
+        detail: "the owner's token account no longer approves the owner spender (DelegationMissing)",
+      });
+      expect(delegatedFundingProblem(account(100n, spender, 99n), spender, 100n)).to.deep.equal({
+        kind: "unapproved",
+        detail: "the approval covers 99 of 100 base units (DelegationMissing)",
+      });
+      expect(delegatedFundingProblem(account(99n, spender, 100n), spender, 100n)).to.deep.equal({
+        kind: "balance",
+        detail: "the owner's token account holds 99 of 100 base units (DelegatedFundsUnavailable)",
+      });
       // Both short: the approval is checked first, like the program.
-      expect(delegatedFundingProblem(account(1n, spender, 2n), spender, 100n)).to.equal(
-        "the approval covers 2 of 100 base units (DelegationMissing)"
-      );
+      expect(delegatedFundingProblem(account(1n, spender, 2n), spender, 100n)).to.deep.equal({
+        kind: "unapproved",
+        detail: "the approval covers 2 of 100 base units (DelegationMissing)",
+      });
+    });
+
+    it("treats a frozen account as a problem even when it is approved and funded", () => {
+      expect(delegatedFundingProblem(account(100n, spender, 100n, true), spender, 100n)).to.deep.equal({
+        kind: "frozen",
+        detail: "the owner's token account is frozen (the token program refuses the transfer)",
+      });
+      // Frozen is reported before the approval and the balance.
+      expect(delegatedFundingProblem(account(0n, null, 0n, true), spender, 100n)?.kind).to.equal("frozen");
+    });
+
+    it("keeps recording ticks only for a balance shortfall; a missing, frozen or unapproved account gets no tick", () => {
+      expect(fundingProblemAllowsTicks("balance")).to.equal(true);
+      expect(fundingProblemAllowsTicks("missing")).to.equal(false);
+      expect(fundingProblemAllowsTicks("frozen")).to.equal(false);
+      expect(fundingProblemAllowsTicks("unapproved")).to.equal(false);
     });
   });
 });

@@ -112,4 +112,6 @@ pub enum IntentError {
     DelegationMissing,
     #[msg("Owner token account balance is below the spend amount")]
     DelegatedFundsUnavailable,
+    #[msg("Owner token account is not the owner's associated token account for this mint and token program")]
+    OwnerTokenAccountNotAta,
 }

@@ -111,8 +111,9 @@ export default function HowItWorksPage() {
       <ul>
         <li>
           <strong>Create.</strong> The owner signs <C>create_delegated_intent_v0</C>. Same checks as{" "}
-          <C>create_intent_v0</C>, plus the wallet must hold <C>max_spend_amount</C> now. No tokens
-          move: the owner&apos;s token account approves the owner&apos;s spender PDA (
+          <C>create_intent_v0</C>, plus the owner&apos;s associated token account for the mint must
+          hold <C>max_spend_amount</C> now (nothing is set aside, so open orders can add up to more
+          than the balance; the first to fire wins). No tokens move: that account approves the owner&apos;s spender PDA (
           <C>[&quot;spender&quot;, owner, mint]</C>) for the sum of <C>max_spend_amount</C> over all the
           owner&apos;s open delegated orders on that mint.
         </li>
@@ -129,8 +130,10 @@ export default function HowItWorksPage() {
         </li>
         <li>
           <strong>Revoke.</strong> The owner signs <C>revoke_delegated_intent_v0</C>: the intent
-          closes, and the approval drops to what the owner&apos;s other open delegated orders on the
-          mint still reserve (cleared at 0), if the spender is still the delegate.
+          always closes, and the approval is set to what the owner&apos;s other open delegated orders
+          on the mint still reserve (cleared at 0), unless another app holds the delegate slot, the
+          account is frozen, or Token-2022 CPI Guard blocks it (see{" "}
+          <a href="/docs/funding-modes#revoke-approval">funding modes</a>).
         </li>
         <li>
           <strong>Expiry.</strong> Anyone can call <C>expire_delegated_intent_v0</C> after{" "}

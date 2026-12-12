@@ -1,6 +1,6 @@
 import * as anchor from "@coral-xyz/anchor";
 import { BN, Program } from "@coral-xyz/anchor";
-import { getAccount, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { getAssociatedTokenAddressSync, unpackAccount } from "@solana/spl-token";
 import {
   Keypair,
   PublicKey,
@@ -208,29 +208,63 @@ export const DELEGATED_FUNDING_ERRORS = ["DelegatedFundsUnavailable", "Delegatio
 export const UNDERFUNDED_REASON_PREFIX = "underfunded / approval missing";
 
 /**
- * Mirrors the funding checks of `execute_delegated_intent_v0` against the owner's token account:
- * returns why `spendAmount` cannot be pulled right now, or `null` when it can. Checked before a
- * reading is signed, so an underfunded order never burns an attester sequence on a reverted
- * transaction.
+ * Why a delegated order cannot settle right now. `balance` is a shortfall the owner fixes by
+ * receiving tokens; `missing`, `frozen` and `unapproved` need the owner (or the freeze
+ * authority) to act on the account.
+ */
+export type DelegatedFundingProblemKind = "missing" | "frozen" | "unapproved" | "balance";
+
+export interface DelegatedFundingProblem {
+  kind: DelegatedFundingProblemKind;
+  detail: string;
+}
+
+/**
+ * Mirrors the funding checks of `execute_delegated_intent_v0` against the owner's token account,
+ * plus the token program's refusal to move funds out of a frozen account: returns why
+ * `spendAmount` cannot be pulled right now, or `null` when it can. Checked before a reading is
+ * signed, so an underfunded order never burns an attester sequence on a reverted transaction.
+ * `account` is `null` only when the account does not exist.
  */
 export function delegatedFundingProblem(
-  account: { amount: bigint; delegate: PublicKey | null; delegatedAmount: bigint } | null,
+  account: { amount: bigint; delegate: PublicKey | null; delegatedAmount: bigint; isFrozen: boolean } | null,
   ownerSpender: PublicKey,
   spendAmount: bigint
-): string | null {
+): DelegatedFundingProblem | null {
   if (!account) {
-    return "the owner's token account does not exist (DelegationMissing)";
+    return { kind: "missing", detail: "the owner's token account does not exist (DelegationMissing)" };
+  }
+  if (account.isFrozen) {
+    return { kind: "frozen", detail: "the owner's token account is frozen (the token program refuses the transfer)" };
   }
   if (!account.delegate || !account.delegate.equals(ownerSpender)) {
-    return "the owner's token account no longer approves the owner spender (DelegationMissing)";
+    return {
+      kind: "unapproved",
+      detail: "the owner's token account no longer approves the owner spender (DelegationMissing)",
+    };
   }
   if (account.delegatedAmount < spendAmount) {
-    return `the approval covers ${account.delegatedAmount} of ${spendAmount} base units (DelegationMissing)`;
+    return {
+      kind: "unapproved",
+      detail: `the approval covers ${account.delegatedAmount} of ${spendAmount} base units (DelegationMissing)`,
+    };
   }
   if (account.amount < spendAmount) {
-    return `the owner's token account holds ${account.amount} of ${spendAmount} base units (DelegatedFundsUnavailable)`;
+    return {
+      kind: "balance",
+      detail: `the owner's token account holds ${account.amount} of ${spendAmount} base units (DelegatedFundsUnavailable)`,
+    };
   }
   return null;
+}
+
+/**
+ * Whether the keeper still records ticks (paying their fees) for an order with this funding
+ * problem, so the run is ready when it clears. Only a balance shortfall qualifies: it clears when
+ * tokens arrive. A missing, frozen or unapproved account is reported each scan instead.
+ */
+export function fundingProblemAllowsTicks(kind: DelegatedFundingProblemKind): boolean {
+  return kind === "balance";
 }
 
 function isDelegatedFundingError(err: unknown): boolean {
@@ -407,14 +441,12 @@ export async function evaluateAndStepIntent(
   // A delegated order fires only while the owner's wallet still holds the funds and approves the
   // spender. Checked before anything is signed; the order stays Armed and is retried every scan
   // until it expires.
-  let fundingProblem: string | null = null;
+  let fundingProblem: DelegatedFundingProblem | null = null;
   if (delegated) {
-    let ownerAccount: Awaited<ReturnType<typeof getAccount>> | null = null;
-    try {
-      ownerAccount = await getAccount(provider.connection, ata(intent.owner), "confirmed", tokenProgram);
-    } catch {
-      ownerAccount = null;
-    }
+    // `null` only when the account does not exist; an RPC error throws and fails this step.
+    const ownerAta = ata(intent.owner);
+    const ownerInfo = await provider.connection.getAccountInfo(ownerAta, "confirmed");
+    const ownerAccount = ownerInfo === null ? null : unpackAccount(ownerAta, ownerInfo, tokenProgram);
     fundingProblem = delegatedFundingProblem(
       ownerAccount,
       ownerSpender,
@@ -428,9 +460,13 @@ export async function evaluateAndStepIntent(
     snapshot,
   });
   const runComplete = run.confirmations >= run.requiredConfirmations;
-  if (fundingProblem !== null && (plan.kind === "execute" || runComplete)) {
-    // Nothing to gain from a reading the order cannot settle on: sign nothing, send nothing.
-    return underfunded(fundingProblem);
+  if (
+    fundingProblem !== null &&
+    (plan.kind === "execute" || runComplete || !fundingProblemAllowsTicks(fundingProblem.kind))
+  ) {
+    // Nothing to gain from a reading the order cannot settle on (or, for a missing, frozen or
+    // unapproved account, is unlikely to settle on soon): sign nothing, send nothing.
+    return underfunded(fundingProblem.detail);
   }
 
   if (plan.kind === "execute") {
@@ -476,8 +512,8 @@ export async function evaluateAndStepIntent(
           Number(bundle.attestation.timestamp.toString())
         )
       : 0;
-  // An underfunded delegated order still builds its run (ticks alone), so it can fire as soon as
-  // the owner tops up or re-approves.
+  // A delegated order short only on balance still builds its run (ticks alone), so it can fire as
+  // soon as the owner tops up.
   const executeAfter =
     fundingProblem === null &&
     confirmationsAfter !== null &&
@@ -521,8 +557,8 @@ export async function evaluateAndStepIntent(
   const after = await program.account.intentV0.fetch(intentPubkey);
   if (fundingProblem !== null && after.confirmations >= after.requiredConfirmations) {
     return {
-      ...underfunded(fundingProblem),
-      reason: `Recorded CoinGecko confirmation ${after.confirmations}/${after.requiredConfirmations} at $${snapshot.priceUsd} but did not settle: ${UNDERFUNDED_REASON_PREFIX}: ${fundingProblem}; the order stays Armed and is retried until it expires`,
+      ...underfunded(fundingProblem.detail),
+      reason: `Recorded CoinGecko confirmation ${after.confirmations}/${after.requiredConfirmations} at $${snapshot.priceUsd} but did not settle: ${UNDERFUNDED_REASON_PREFIX}: ${fundingProblem.detail}; the order stays Armed and is retried until it expires`,
       txSignature: txSig,
     };
   }

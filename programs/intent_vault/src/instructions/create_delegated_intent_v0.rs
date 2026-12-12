@@ -2,7 +2,7 @@ use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
 
 use crate::constants::{FUNDING_MODE_DELEGATED, INTENT_SEED, PROTOCOL_CONFIG_SEED, SPENDER_SEED};
-use crate::delegation::{approve_spender, OwnerApproval};
+use crate::delegation::{approve_spender, is_owner_ata, OwnerApproval};
 use crate::errors::IntentError;
 use crate::instructions::create_intent_v0::{
     new_intent, validate_create_intent_args, CreateIntentArgsV0, NewIntentV0,
@@ -13,9 +13,14 @@ use crate::state::{
 
 /// Arms a delegated-mode intent: the tokens stay in the owner's token account, which approves the
 /// owner's `OwnerSpenderV0` PDA for the sum of all the owner's open delegated orders on this mint.
-/// Same arguments and guards as `create_intent_v0`, plus: the owner's balance must cover
-/// `max_spend_amount` now (`InsufficientOwnerBalance`). The balance can drop later; execute then
-/// fails with `DelegatedFundsUnavailable` and the order stays Armed.
+/// Same arguments and guards as `create_intent_v0`, plus: the owner token account must be the
+/// owner's associated token account for the mint and token program (`OwnerTokenAccountNotAta`),
+/// and its balance must cover `max_spend_amount` now (`InsufficientOwnerBalance`). The balance
+/// can drop later; execute then fails with `DelegatedFundsUnavailable` and the order stays Armed.
+/// The balance is not reserved across orders: the sum of open orders may exceed it, and the first
+/// to fire wins.
+///
+/// The approval is made through CPI, so Token-2022 refuses it while the account has CPI Guard on.
 ///
 /// `owner_spender` uses `init_if_needed`: the first delegated intent of an owner on a mint creates
 /// it, later ones load it. Re-initialization cannot reset it: Anchor only runs the create path
@@ -42,6 +47,12 @@ pub struct CreateDelegatedIntentV0<'info> {
         token::mint = escrow_mint,
         token::authority = owner,
         token::token_program = token_program,
+        constraint = is_owner_ata(
+            &owner_token_account.key(),
+            &owner.key(),
+            &escrow_mint.key(),
+            &token_program.key(),
+        ) @ IntentError::OwnerTokenAccountNotAta,
     )]
     pub owner_token_account: Box<InterfaceAccount<'info, TokenAccount>>,
 

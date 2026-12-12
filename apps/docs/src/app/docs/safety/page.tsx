@@ -22,11 +22,15 @@ export default function SafetyPage() {
           the owner&apos;s token account approves the owner&apos;s spender PDA (
           <C>[&quot;spender&quot;, owner, mint]</C>). The program signs as that PDA only in{" "}
           <C>execute_delegated_intent_v0</C>, for an Armed delegated intent whose owner and mint are the
-          spender&apos;s seeds, moving at most that intent&apos;s <C>max_spend_amount</C> from a token
-          account of that owner, to the intent&apos;s fixed destination owner and the fee accounts at
+          spender&apos;s seeds, moving at most that intent&apos;s <C>max_spend_amount</C> from that
+          owner&apos;s associated token account (any other account fails with{" "}
+          <C>OwnerTokenAccountNotAta</C>), to the intent&apos;s fixed destination owner and the fee accounts at
           the intent&apos;s fixed rates. The spender tracks the sum of open delegated orders (
           <C>reserved_total</C>), and every path that closes one (execute, revoke, expire) subtracts it.
           Escrow-mode and delegated instructions each refuse the other mode (<C>WrongFundingMode</C>).
+          Execute screens the mint&apos;s Token-2022 extensions again, so a mint re-created with a
+          transfer fee, hook, or permanent delegate cannot be filled from. Revoke always closes the
+          order, also when the account is frozen or has CPI Guard on.
         </li>
         <li>
           <strong>Exact destination.</strong> The net payout goes to a token account owned by the{" "}
@@ -162,12 +166,17 @@ export default function SafetyPage() {
         </li>
         <li>
           <strong>Funds in a keep-in-wallet order.</strong> In delegated mode the tokens stay in the
-          owner&apos;s wallet. The program checks the balance only at create. If the owner spends them,
-          or another app replaces the approval (a token account has one delegate), the order cannot
-          fire (<C>DelegatedFundsUnavailable</C> or <C>DelegationMissing</C>) until the owner tops up or
-          re-approves. Expiry and partial fills can leave an allowance above what open orders reserve;
-          the program only uses it for the owner&apos;s remaining open delegated orders, and the
-          owner&apos;s next delegated create or revoke resets it. See{" "}
+          owner&apos;s wallet. The program checks the balance only at create, against that one order,
+          and sets nothing aside: the owner&apos;s open orders on a mint can add up to more than the
+          wallet holds, and the first to fire wins. If the owner spends the tokens, another order
+          spends them first, another app replaces the approval (a token account has one delegate), or
+          the account is frozen, the order cannot fire (<C>DelegatedFundsUnavailable</C>,{" "}
+          <C>DelegationMissing</C>, or the token program&apos;s frozen-account error) and stays Armed
+          until that changes or it expires. Expiry, partial fills, and a revoke on a frozen or CPI
+          Guard account can leave an allowance above what open orders reserve; the program only uses
+          it for the owner&apos;s remaining open delegated orders. A revoke that can change the
+          approval sets it to what the remaining orders reserve, which can raise an allowance the
+          owner lowered by hand. See{" "}
           <a href="/docs/funding-modes">funding modes</a>.
         </li>
         <li>

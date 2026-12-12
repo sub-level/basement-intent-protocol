@@ -75,7 +75,7 @@ export const createIntentShape = {
     .string()
     .optional()
     .describe("u64 intent id as a decimal string; seeds the intent PDA. Random when omitted"),
-  owner_token_account: pubkey("Owner token account that funds the order. Defaults to the owner's associated token account").optional(),
+  owner_token_account: pubkey("Owner token account that funds the order. Defaults to the owner's associated token account, which delegated mode requires").optional(),
   funding_mode: z
     .enum(["escrow", "delegated"])
     .optional()
@@ -91,7 +91,7 @@ export const listIntentsShape = { owner: pubkey("Intent owner") };
 export const revokeIntentShape = {
   intent: pubkey("Intent account (IntentV0 PDA) to revoke"),
   owner: pubkey("Expected intent owner. When given, the tool refuses if the intent belongs to someone else").optional(),
-  owner_token_account: pubkey("Token account that receives the refund. Defaults to the owner's associated token account, created in the same transaction if missing").optional(),
+  owner_token_account: pubkey("Token account that receives the refund (escrow mode). Defaults to the owner's associated token account, created in the same transaction if missing; a delegated intent requires that account").optional(),
 };
 
 export type ValidateAssetIdInput = z.infer<z.ZodObject<typeof validateAssetIdShape>>;

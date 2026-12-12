@@ -239,7 +239,7 @@ claude mcp add basement-intents \\
           ],
           [
             "Server",
-            "MalformedPublicKey, InvalidDecimalAmount, ExcessDecimalPrecision, AmountExceedsU64, InvalidExpiryInput, ProtocolConfigNotFound, EscrowMintNotFound, UnsupportedTokenProgram, OwnerTokenAccountNotFound, OwnerTokenAccountMismatch, InsufficientOwnerBalance, IntentIdInUse, IntentNotFound, IntentOwnerMismatch, AccountNotOwnedByProgram, AccountNotIntentV0, EscrowTokenAccountNotFound, OwnerSpenderNotFound, CoinGeckoRequestFailed, InternalError",
+            "MalformedPublicKey, InvalidDecimalAmount, ExcessDecimalPrecision, AmountExceedsU64, InvalidExpiryInput, ProtocolConfigNotFound, EscrowMintNotFound, UnsupportedTokenProgram, OwnerTokenAccountNotFound, OwnerTokenAccountMismatch, OwnerTokenAccountNotAta, InsufficientOwnerBalance, IntentIdInUse, IntentNotFound, IntentOwnerMismatch, AccountNotOwnedByProgram, AccountNotIntentV0, EscrowTokenAccountNotFound, OwnerSpenderNotFound, CoinGeckoRequestFailed, InternalError",
           ],
         ]}
       />

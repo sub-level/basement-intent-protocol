@@ -290,14 +290,18 @@ export default function InstructionsPage() {
       <p>
         Keep-in-wallet mode. Same args (<C>CreateIntentArgsV0</C>) and the same checks, in the same
         order, as <a href="#create_intent_v0">create_intent_v0</a>, including the Token-2022 extension
-        screen. Then the owner&apos;s token account balance must be at least <C>max_spend_amount</C> (
-        <C>InsufficientOwnerBalance</C>). No tokens move. The program creates the owner&apos;s{" "}
+        screen. The owner token account must be the owner&apos;s associated token account for the
+        mint and token program (<C>OwnerTokenAccountNotAta</C>, an account constraint, so it is checked
+        before the handler). Then its balance must be at least <C>max_spend_amount</C> (
+        <C>InsufficientOwnerBalance</C>); the balance is not set aside, so the owner&apos;s open
+        delegated orders can add up to more than it holds. No tokens move. The program creates the owner&apos;s{" "}
         <C>OwnerSpenderV0</C> on the first delegated intent for this mint (<C>init_if_needed</C>; the
         owner pays its rent once), adds <C>max_spend_amount</C> to <C>reserved_total</C> and 1 to{" "}
         <C>open_intents</C>, stores the intent with <C>funding_mode = 1</C> and{" "}
         <C>escrow_bump = 0</C>, and CPIs the token program&apos;s <C>ApproveChecked</C> with the owner
         as authority, setting the spender PDA as delegate for exactly <C>reserved_total</C>. That
-        replaces whatever delegate the token account had. Emits <C>IntentCreatedV0</C> and{" "}
+        replaces whatever delegate the token account had. Token-2022 refuses this approve while the
+        account has CPI Guard on, so create fails there. Emits <C>IntentCreatedV0</C> and{" "}
         <C>OwnerSpenderUpdatedV0</C>. Discriminator <C>[25,17,2,135,215,62,164,252]</C>.
       </p>
       <Accounts
@@ -305,7 +309,7 @@ export default function InstructionsPage() {
           ["owner", "w, s", "Pays rent; stored as owner; authority of the approval"],
           ["protocol_config", "", "PDA [\"protocol_config\"]"],
           ["escrow_mint", "", "The mint the order spends; same extension screen as create_intent_v0"],
-          ["owner_token_account", "w", "mint = escrow_mint, authority = owner; balance >= max_spend_amount"],
+          ["owner_token_account", "w", "The owner's associated token account for escrow_mint and token_program (OwnerTokenAccountNotAta); mint = escrow_mint, authority = owner; balance >= max_spend_amount"],
           ["owner_spender", "w", "init_if_needed, PDA [\"spender\", owner, escrow_mint]"],
           ["intent", "w", "init, PDA [\"intent\", owner, intent_id LE]"],
           ["token_program", "", "Token or Token-2022 program"],
@@ -321,7 +325,11 @@ export default function InstructionsPage() {
 
       <H2 id="execute_delegated_intent_v0">execute_delegated_intent_v0</H2>
       <p>
-        Settles a delegated intent. Same checks as <a href="#execute_intent_v0">execute_intent_v0</a>{" "}
+        Settles a delegated intent. First it screens the mint&apos;s Token-2022 extensions again, as
+        create does (<C>MintTransferFeeNotSupported</C>, <C>MintTransferHookNotSupported</C>,{" "}
+        <C>MintPermanentDelegateNotSupported</C>, <C>UnsupportedMintExtension</C>): no tokens are held
+        by the program, so a mint could be closed at supply 0 and re-created at the same address with
+        one of them. Then the same checks as <a href="#execute_intent_v0">execute_intent_v0</a>{" "}
         (pause, Armed, expiry, confirmations, freshness, spend bounds) and the same fee math at the
         intent&apos;s fixed rates. Then the owner&apos;s token account must name the spender PDA as its
         delegate with <C>delegated_amount &gt;= spend_amount</C> (else <C>DelegationMissing</C>), and
@@ -341,7 +349,7 @@ export default function InstructionsPage() {
           ["intent", "w", "PDA [\"intent\", intent.owner, intent.intent_id LE]; funding_mode = 1 (WrongFundingMode); closed to owner"],
           ["owner_spender", "w", "PDA [\"spender\", intent.owner, intent.escrow_mint]"],
           ["escrow_mint", "", "Must equal intent.escrow_mint"],
-          ["owner_token_account", "w", "mint = escrow_mint, authority = intent.owner; the source of every transfer"],
+          ["owner_token_account", "w", "intent.owner's associated token account for escrow_mint and token_program (OwnerTokenAccountNotAta); mint = escrow_mint, authority = intent.owner; the source of every transfer"],
           ["destination_token_account", "w", "mint = escrow_mint, authority = intent.destination_owner"],
           ["treasury_token_account", "w", "mint = escrow_mint, authority = protocol_config.treasury_token_owner"],
           ["keeper_token_account", "w", "mint = escrow_mint, authority = keeper"],
@@ -354,17 +362,22 @@ export default function InstructionsPage() {
         a partial fill the allowance is above <C>reserved_total</C> by the unspent part. That extra
         allowance can only be used by this instruction for the owner&apos;s other open delegated
         intents on the mint, each bounded by its own <C>max_spend_amount</C>; the owner&apos;s next
-        delegated create or revoke sets it back to <C>reserved_total</C>.
+        delegated create, or a revoke that can change the approval, sets it back to{" "}
+        <C>reserved_total</C>.
       </p>
 
       <H2 id="revoke_delegated_intent_v0">revoke_delegated_intent_v0</H2>
       <p>
-        Owner cancels an Armed delegated intent. Subtracts its <C>max_spend_amount</C> from{" "}
-        <C>reserved_total</C> and 1 from <C>open_intents</C>, closes the intent to the owner, and, only
-        if the spender PDA is the token account&apos;s current delegate, sets the approval to the new{" "}
-        <C>reserved_total</C> with <C>ApproveChecked</C> (or clears it with <C>Revoke</C> when it is 0).
-        If another delegate holds the slot, the approval is left untouched. Not blocked by pause or
-        expiry. Emits <C>IntentRevokedV0</C> (<C>refund_amount = 0</C>) and{" "}
+        Owner cancels an Armed delegated intent. Always subtracts its <C>max_spend_amount</C> from{" "}
+        <C>reserved_total</C> and 1 from <C>open_intents</C> and closes the intent to the owner. Then it
+        sets the approval to the new <C>reserved_total</C> with <C>ApproveChecked</C> (or clears it with{" "}
+        <C>Revoke</C> when it is 0), which can raise an allowance the owner lowered by hand. It leaves
+        the approval untouched (<C>approved_amount = null</C> in the event) when another delegate holds
+        the slot, when the token account is frozen (the token program refuses approve and revoke), or
+        when <C>reserved_total &gt; 0</C> and Token-2022 CPI Guard is on (the token program refuses an
+        approve through CPI; it allows the revoke at 0). CPI Guard is read from the account&apos;s
+        extensions, not detected by a failing CPI. A leftover allowance can only serve the owner&apos;s
+        other open delegated intents. Not blocked by pause or expiry. Emits <C>IntentRevokedV0</C> (<C>refund_amount = 0</C>) and{" "}
         <C>OwnerSpenderUpdatedV0</C>. Discriminator <C>[34,203,222,246,60,233,210,233]</C>.
       </p>
       <Accounts
@@ -373,7 +386,7 @@ export default function InstructionsPage() {
           ["intent", "w", "PDA [\"intent\", owner, intent.intent_id LE]; funding_mode = 1 (WrongFundingMode); closed to owner"],
           ["owner_spender", "w", "PDA [\"spender\", owner, intent.escrow_mint]"],
           ["escrow_mint", "", "Must equal intent.escrow_mint"],
-          ["owner_token_account", "w", "mint = escrow_mint, authority = owner"],
+          ["owner_token_account", "w", "The owner's associated token account for escrow_mint and token_program (OwnerTokenAccountNotAta); mint = escrow_mint, authority = owner"],
           ["token_program", "", "Token or Token-2022 program"],
         ]}
       />
@@ -386,7 +399,7 @@ export default function InstructionsPage() {
         its <C>max_spend_amount</C> from <C>reserved_total</C> (and 1 from <C>open_intents</C>). Works
         while paused. No tokens move, and the approval cannot change without the owner&apos;s
         signature, so the allowance may stay above <C>reserved_total</C> until the owner&apos;s next
-        delegated create or revoke; it only serves the owner&apos;s remaining open delegated intents.
+        delegated create or a revoke that can change it; it only serves the owner&apos;s remaining open delegated intents.
         Emits <C>DelegatedIntentExpiredV0</C> and <C>OwnerSpenderUpdatedV0</C>. Discriminator{" "}
         <C>[243,244,208,118,149,249,144,224]</C>.
       </p>

@@ -119,7 +119,7 @@ export function createBasementMcpServer(deps: ToolDeps, secrets: readonly string
         "Builds an unsigned transaction that arms a CoinGecko-gated intent. funding_mode \"escrow\" (default) uses create_intent_v0 and moves max_spend of escrow_mint into the intent's escrow now; " +
         "funding_mode \"delegated\" uses create_delegated_intent_v0: the tokens stay in the owner's wallet, which approves the owner's spender PDA for the sum of its open delegated orders on that mint (replacing any other app's approval on that token account), and the order can only fire while the wallet still holds the funds and that approval. " +
         "Applies the program's checks first and refuses with its error names (InvalidPubkey, ZeroTargetPrice, ZeroSpendAmount, InvalidSpendBounds, InvalidRequiredConfirmations, InvalidCooldown, CooldownTooShort, CooldownTooLong, CooldownExceedsExpiry, InvalidHolderBps, InvalidExpiry, CoinAssetGuardsNotNeutral, ProtocolPaused, asset id errors), " +
-        "plus server checks (MalformedPublicKey, InvalidDecimalAmount, ExcessDecimalPrecision, AmountExceedsU64, InvalidExpiryInput, ProtocolConfigNotFound, EscrowMintNotFound, UnsupportedTokenProgram, OwnerTokenAccountNotFound, OwnerTokenAccountMismatch, InsufficientOwnerBalance, IntentIdInUse). " +
+        "plus server checks (MalformedPublicKey, InvalidDecimalAmount, ExcessDecimalPrecision, AmountExceedsU64, InvalidExpiryInput, ProtocolConfigNotFound, EscrowMintNotFound, UnsupportedTokenProgram, OwnerTokenAccountNotFound, OwnerTokenAccountMismatch, OwnerTokenAccountNotAta, InsufficientOwnerBalance, IntentIdInUse). " +
         "Returns transaction_base64, the intent PDA, and a plain summary. " +
         NON_CUSTODIAL_NOTE,
       inputSchema: createIntentShape,
@@ -160,7 +160,7 @@ export function createBasementMcpServer(deps: ToolDeps, secrets: readonly string
       description:
         "Builds an unsigned revoke transaction for the intent's funding mode. Escrow: revoke_intent_v0 refunds the escrow to the owner and closes the escrow and intent accounts. " +
         "Delegated: revoke_delegated_intent_v0 closes the intent and lowers the wallet's approval to what the owner's other open delegated orders still reserve (clearing it at 0). Creates the owner's associated token account first when it is missing. " +
-        "Refuses with IntentNotFound, IntentOwnerMismatch, IntentNotArmed, EscrowTokenAccountNotFound, OwnerSpenderNotFound, OwnerTokenAccountNotFound, MalformedPublicKey. " +
+        "Refuses with IntentNotFound, IntentOwnerMismatch, IntentNotArmed, EscrowTokenAccountNotFound, OwnerSpenderNotFound, OwnerTokenAccountNotFound, OwnerTokenAccountNotAta, MalformedPublicKey. " +
         NON_CUSTODIAL_NOTE,
       inputSchema: revokeIntentShape,
       annotations: { readOnlyHint: true, openWorldHint: true },

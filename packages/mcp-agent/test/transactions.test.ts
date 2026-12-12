@@ -184,6 +184,16 @@ describe("prepare_create_intent transaction", () => {
     ).to.equal("InsufficientOwnerBalance");
   });
 
+  it("funding_mode delegated refuses an owner token account that is not the owner's ATA (OwnerTokenAccountNotAta); escrow mode accepts it", async () => {
+    const auxiliary = key(14);
+    connection.set(auxiliary, TOKEN_PROGRAM_ID, tokenAccountData(USDC_MINT, OWNER, 500_000_000n));
+    expect(
+      await refusal(prepareCreateIntentTool(deps, { ...input, funding_mode: "delegated", owner_token_account: auxiliary.toBase58() }))
+    ).to.equal("OwnerTokenAccountNotAta");
+    const escrow = await prepareCreateIntentTool(deps, { ...input, owner_token_account: auxiliary.toBase58() });
+    expect(escrow.data.owner_token_account).to.equal(auxiliary.toBase58());
+  });
+
   it("uses Token-2022, the mint's real decimals, sol: default guards, and a generated intent_id", async () => {
     const mint2022 = key(4);
     const ata2022 = getAssociatedTokenAddressSync(mint2022, OWNER, true, TOKEN_2022_PROGRAM_ID);
@@ -365,6 +375,24 @@ describe("prepare_revoke_intent transaction", () => {
     expect(keyFlags(decodeUnsigned(escrowOut.data.transaction_base64 as string).instructions[0].keys)).to.deep.equal(
       expectedRevokeKeys()
     );
+  });
+
+  it("refuses a non-ATA owner token account for a delegated intent (OwnerTokenAccountNotAta)", async () => {
+    const delegated = await setIntent(connection, deps, {
+      owner: OWNER,
+      intentId: 9n,
+      escrowMint: USDC_MINT,
+      destinationOwner: DESTINATION_OWNER,
+      assetId: "cg:nvidia-xstock",
+      maxSpendAmount: 300_000_000n,
+      fundingMode: 1,
+    });
+    await setOwnerSpender(connection, deps, OWNER, USDC_MINT, 300_000_000n, 1);
+    const auxiliary = key(43);
+    connection.set(auxiliary, TOKEN_PROGRAM_ID, tokenAccountData(USDC_MINT, OWNER, 500_000_000n));
+    expect(
+      await refusal(prepareRevokeIntentTool(deps, { intent: delegated.toBase58(), owner_token_account: auxiliary.toBase58() }))
+    ).to.equal("OwnerTokenAccountNotAta");
   });
 
   it("refuses IntentNotFound, IntentOwnerMismatch, and OwnerTokenAccountNotFound", async () => {

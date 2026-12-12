@@ -420,8 +420,14 @@ export async function prepareCreateIntentTool(deps: ToolDeps, input: CreateInten
   const minSpendAmount = parseScaledDecimal("min_spend", v.minSpend, mint.decimals);
   const maxSpendAmount = parseScaledDecimal("max_spend", v.maxSpend, mint.decimals);
 
-  const ownerTokenAccount =
-    v.ownerTokenAccount ?? getAssociatedTokenAddressSync(v.escrowMint, v.owner, true, tokenProgram);
+  const ownerAta = getAssociatedTokenAddressSync(v.escrowMint, v.owner, true, tokenProgram);
+  const ownerTokenAccount = v.ownerTokenAccount ?? ownerAta;
+  if (v.fundingMode === "delegated" && !ownerTokenAccount.equals(ownerAta)) {
+    throw new ToolRefusal(
+      "OwnerTokenAccountNotAta",
+      `delegated mode spends from the owner's associated token account ${ownerAta.toBase58()}, not ${ownerTokenAccount.toBase58()}`
+    );
+  }
   let ownerBalance: bigint;
   try {
     const account = await getAccount(connection, ownerTokenAccount, undefined, tokenProgram);
@@ -700,8 +706,14 @@ export async function prepareRevokeIntentTool(deps: ToolDeps, input: RevokeInten
     }
   }
 
-  const ownerTokenAccount =
-    ownerTokenAccountOverride ?? getAssociatedTokenAddressSync(intent.escrowMint, intent.owner, true, tokenProgram);
+  const ownerAta = getAssociatedTokenAddressSync(intent.escrowMint, intent.owner, true, tokenProgram);
+  const ownerTokenAccount = ownerTokenAccountOverride ?? ownerAta;
+  if (delegated && !ownerTokenAccount.equals(ownerAta)) {
+    throw new ToolRefusal(
+      "OwnerTokenAccountNotAta",
+      `a delegated intent is revoked against the owner's associated token account ${ownerAta.toBase58()}, not ${ownerTokenAccount.toBase58()}`
+    );
+  }
   const tx = new Transaction();
   let createsOwnerTokenAccount = false;
   const ownerTokenInfo = await connection.getAccountInfo(ownerTokenAccount);

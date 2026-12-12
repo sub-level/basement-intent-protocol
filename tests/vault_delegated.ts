@@ -2,12 +2,20 @@ import * as anchor from "@coral-xyz/anchor";
 import { BN, Program } from "@coral-xyz/anchor";
 import {
   approveChecked,
+  burnChecked,
+  closeAccount,
+  createAccount,
   createAssociatedTokenAccount,
+  createEnableCpiGuardInstruction,
+  createInitializeMintCloseAuthorityInstruction,
+  createReallocateInstruction,
   createInitializeMint2Instruction,
   createInitializeTransferFeeConfigInstruction,
   createMint,
   ExtensionType,
+  freezeAccount,
   getAccount,
+  getCpiGuard,
   getMintLen,
   mintTo,
   TOKEN_2022_PROGRAM_ID,
@@ -178,17 +186,8 @@ describe("intent_vault — delegated funding mode", () => {
     return createAssociatedTokenAccount(provider.connection, authority, mint, owner, CONFIRMED, tokenProgram);
   }
 
-  async function setupMint(tokenProgram: PublicKey): Promise<MintCtx> {
-    const mint = await createMint(
-      provider.connection,
-      authority,
-      authority.publicKey,
-      null,
-      DECIMALS,
-      undefined,
-      CONFIRMED,
-      tokenProgram
-    );
+  /** The fee, destination and attacker token accounts of `mint`. */
+  async function mintCtx(mint: PublicKey, tokenProgram: PublicKey): Promise<MintCtx> {
     return {
       mint,
       tokenProgram,
@@ -197,6 +196,20 @@ describe("intent_vault — delegated funding mode", () => {
       keeperAta: await ata(mint, keeper.publicKey, tokenProgram),
       attackerAta: await ata(mint, attacker.publicKey, tokenProgram),
     };
+  }
+
+  async function setupMint(tokenProgram: PublicKey, freezeAuthority: PublicKey | null = null): Promise<MintCtx> {
+    const mint = await createMint(
+      provider.connection,
+      authority,
+      authority.publicKey,
+      freezeAuthority,
+      DECIMALS,
+      undefined,
+      CONFIRMED,
+      tokenProgram
+    );
+    return mintCtx(mint, tokenProgram);
   }
 
   /** A fresh owner keypair with SOL and a token account holding `amount` base units. */
@@ -277,6 +290,42 @@ describe("intent_vault — delegated funding mode", () => {
     // Wait until the tick's block time is visible, so execute's freshness check sees it.
     await waitForClusterAfter(ts - 1);
   }
+
+  /** A CoinGecko reading of BTC at $49,000 (a hit for every order here), observed now. */
+  const btcHit = (): MarketSnapshot => {
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      assetId: ASSET_ID,
+      symbol: "BTC",
+      name: "Bitcoin",
+      priceUsd: 49_000,
+      priceE8: new BN("4900000000000"),
+      poolLiquidityUsd: 0,
+      poolLiquidityUsdE2: new BN(0),
+      volume24hUsd: 0,
+      top10HolderBps: 0,
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+      securityFlags: 0,
+      gtScore: null,
+      observedAtSecs: now,
+      sourceUpdatedAtSecs: now,
+      sourceUpdatedAtIsFetchTime: false,
+      source: "coingecko_simple_price",
+    } as MarketSnapshot;
+  };
+
+  /** One reference-keeper step on `intent`, fed `btcHit()`. */
+  const keeperStep = (intent: PublicKey) =>
+    evaluateAndStepIntent({
+      provider,
+      program,
+      coingecko: { fetchSnapshotByAssetId: async () => btcHit() } as unknown as CoinGeckoAttesterClient,
+      attesterKeypair: TEST_ATTESTER,
+      sequenceStore,
+      keeperKeypair: keeper,
+      intentPubkey: intent,
+    });
 
   interface ExecuteOverrides {
     ownerTokenAccount?: PublicKey;
@@ -393,9 +442,10 @@ describe("intent_vault — delegated funding mode", () => {
         executeDelegated(m, owner.publicKey, ownerAta, a.intent, 100_000_000, { destinationTokenAccount: m.attackerAta }),
         "ConstraintTokenOwner"
       );
+      // Another wallet's token account is not the owner's ATA (Anchor checks that constraint first).
       await expectFailure(
         executeDelegated(m, owner.publicKey, ownerAta, a.intent, 100_000_000, { ownerTokenAccount: m.attackerAta }),
-        "ConstraintTokenOwner"
+        "OwnerTokenAccountNotAta"
       );
       const other = await newOwner(m, 500_000_000);
       const otherOrder = await createDelegated(m, other.owner, other.ownerAta, 500_000_000);
@@ -517,38 +567,7 @@ describe("intent_vault — delegated funding mode", () => {
 
     // The keeper sees it before signing anything: no transaction, no sequence consumed.
     const sequenceBefore = (await program.account.intentV0.fetch(d.intent)).lastSequence.toString();
-    const snapshot = (): MarketSnapshot => {
-      const now = Math.floor(Date.now() / 1000);
-      return {
-        assetId: ASSET_ID,
-        symbol: "BTC",
-        name: "Bitcoin",
-        priceUsd: 49_000,
-        priceE8: new BN("4900000000000"),
-        poolLiquidityUsd: 0,
-        poolLiquidityUsdE2: new BN(0),
-        volume24hUsd: 0,
-        top10HolderBps: 0,
-        mintAuthorityActive: false,
-        freezeAuthorityActive: false,
-        securityFlags: 0,
-        gtScore: null,
-        observedAtSecs: now,
-        sourceUpdatedAtSecs: now,
-        sourceUpdatedAtIsFetchTime: false,
-        source: "coingecko_simple_price",
-      } as MarketSnapshot;
-    };
-    const step = () =>
-      evaluateAndStepIntent({
-        provider,
-        program,
-        coingecko: { fetchSnapshotByAssetId: async () => snapshot() } as unknown as CoinGeckoAttesterClient,
-        attesterKeypair: TEST_ATTESTER,
-        sequenceStore,
-        keeperKeypair: keeper,
-        intentPubkey: d.intent,
-      });
+    const step = () => keeperStep(d.intent);
     const underfunded = await step();
     expect(underfunded.action).to.equal("underfunded");
     expect(underfunded.reason).to.equal(
@@ -716,5 +735,164 @@ describe("intent_vault — delegated funding mode", () => {
     await expectSpender(owner.publicKey, m, 0, 0);
     const events = await eventsOf(sig);
     expect(events[1].data.approvedAmount).to.equal(null);
+  });
+  it("revoke on a frozen owner token account closes the intent and releases its reservation without touching the approval", async () => {
+    // The test controls the mint's freeze authority.
+    const m = await setupMint(TOKEN_PROGRAM_ID, authority.publicKey);
+    const { owner, ownerAta } = await newOwner(m, 100_000_000);
+    const [spenderPda] = deriveOwnerSpenderPda(owner.publicKey, m.mint, program.programId);
+    const first = await createDelegated(m, owner, ownerAta, 30_000_000);
+    const second = await createDelegated(m, owner, ownerAta, 20_000_000);
+    await expectApproval(m, ownerAta, spenderPda, 50_000_000);
+    await freezeAccount(provider.connection, authority, ownerAta, m.mint, authority, [], CONFIRMED, m.tokenProgram);
+    expect((await tokenAccount(m, ownerAta)).isFrozen).to.equal(true);
+
+    // The reference keeper reports a frozen account without signing a reading: no run is in
+    // progress, yet no tick is recorded and no attester sequence is consumed.
+    const frozenStep = await keeperStep(first.intent);
+    expect(frozenStep.action).to.equal("underfunded");
+    expect(frozenStep.reason).to.equal(
+      "underfunded / approval missing: the owner's token account is frozen (the token program refuses the transfer); the order stays Armed and is retried until it expires"
+    );
+    expect(frozenStep.txSignature).to.equal(undefined);
+    const firstStored = await program.account.intentV0.fetch(first.intent);
+    expect(firstStored.lastSequence.toString()).to.equal("0");
+    expect(firstStored.confirmations).to.equal(0);
+
+    // Another order still open: the approve CPI the token program would refuse is skipped.
+    const rent = (await provider.connection.getAccountInfo(first.intent))!.lamports;
+    const lamportsBefore = await provider.connection.getBalance(owner.publicKey);
+    const sig = await revokeDelegated(m, owner, ownerAta, first.intent);
+    expect(await provider.connection.getAccountInfo(first.intent)).to.equal(null);
+    expect((await provider.connection.getBalance(owner.publicKey)) - lamportsBefore).to.equal(rent);
+    await expectSpender(owner.publicKey, m, 20_000_000, 1);
+    await expectApproval(m, ownerAta, spenderPda, 50_000_000);
+    const events = await eventsOf(sig);
+    expect(events.map((e) => e.name)).to.deep.equal(["intentRevokedV0", "ownerSpenderUpdatedV0"]);
+    expect(events[1].data.reservedTotal.toString()).to.equal("20000000");
+    expect(events[1].data.approvedAmount).to.equal(null);
+
+    // The last order: the revoke CPI the token program would refuse is skipped too.
+    await revokeDelegated(m, owner, ownerAta, second.intent);
+    expect(await provider.connection.getAccountInfo(second.intent)).to.equal(null);
+    await expectSpender(owner.publicKey, m, 0, 0);
+    await expectApproval(m, ownerAta, spenderPda, 50_000_000);
+    expect((await tokenAccount(m, ownerAta)).amount.toString()).to.equal("100000000");
+  });
+
+  it("Token-2022 CPI Guard: create is refused by the token program; revoke with another order open closes the intent without touching the approval; the last revoke clears it", async () => {
+    const m = await setupMint(TOKEN_2022_PROGRAM_ID);
+    const { owner, ownerAta } = await newOwner(m, 100_000_000);
+    const [spenderPda] = deriveOwnerSpenderPda(owner.publicKey, m.mint, program.programId);
+    const first = await createDelegated(m, owner, ownerAta, 30_000_000);
+    const second = await createDelegated(m, owner, ownerAta, 20_000_000);
+    await expectApproval(m, ownerAta, spenderPda, 50_000_000);
+
+    // The owner turns CPI Guard on (the ATA grows to hold the extension first).
+    await provider.sendAndConfirm(
+      new Transaction().add(
+        createReallocateInstruction(ownerAta, authority.publicKey, [ExtensionType.CpiGuard], owner.publicKey, [], TOKEN_2022_PROGRAM_ID),
+        createEnableCpiGuardInstruction(ownerAta, owner.publicKey, [], TOKEN_2022_PROGRAM_ID)
+      ),
+      [owner],
+      CONFIRMED
+    );
+    expect(getCpiGuard(await tokenAccount(m, ownerAta))?.lockCpi).to.equal(true);
+
+    // Token-2022 refuses an approve made through CPI, so a new delegated order cannot be created.
+    await expectFailure(
+      createDelegated(m, owner, ownerAta, 10_000_000),
+      "CPI Guard is enabled, and a program attempted to approve a delegate"
+    );
+    await expectSpender(owner.publicKey, m, 50_000_000, 2);
+
+    // Another order open: the approve CPI is skipped, the intent still closes.
+    const sig = await revokeDelegated(m, owner, ownerAta, first.intent);
+    expect(await provider.connection.getAccountInfo(first.intent)).to.equal(null);
+    await expectSpender(owner.publicKey, m, 20_000_000, 1);
+    await expectApproval(m, ownerAta, spenderPda, 50_000_000);
+    expect((await eventsOf(sig))[1].data.approvedAmount).to.equal(null);
+
+    // The last order: Token-2022 allows a revoke through CPI under CPI Guard, so it is cleared.
+    const lastSig = await revokeDelegated(m, owner, ownerAta, second.intent);
+    expect(await provider.connection.getAccountInfo(second.intent)).to.equal(null);
+    await expectSpender(owner.publicKey, m, 0, 0);
+    await expectApproval(m, ownerAta, null, 0);
+    expect((await eventsOf(lastSig))[1].data.approvedAmount.toString()).to.equal("0");
+  });
+
+  it("requires the owner's associated token account: a non-ATA owner token account is rejected in create, execute and revoke with OwnerTokenAccountNotAta", async () => {
+    const m = await setupMint(TOKEN_PROGRAM_ID);
+    const { owner, ownerAta } = await newOwner(m, 100_000_000);
+    const [spenderPda] = deriveOwnerSpenderPda(owner.publicKey, m.mint, program.programId);
+    // A second token account of the same owner and mint, at a keypair address.
+    const auxiliary = await createAccount(provider.connection, authority, m.mint, owner.publicKey, Keypair.generate(), CONFIRMED, m.tokenProgram);
+    await mintTo(provider.connection, authority, m.mint, auxiliary, authority, 100_000_000, [], CONFIRMED, m.tokenProgram);
+
+    await expectFailure(createDelegated(m, owner, auxiliary, 40_000_000), "OwnerTokenAccountNotAta");
+    expect(await provider.connection.getAccountInfo(spenderPda)).to.equal(null);
+    await expectApproval(m, auxiliary, null, 0);
+
+    const order = await createDelegated(m, owner, ownerAta, 40_000_000);
+    // The auxiliary account approves the spender too, for the full spend.
+    await approveChecked(provider.connection, authority, m.mint, auxiliary, spenderPda, owner, 40_000_000, DECIMALS, [], CONFIRMED);
+    await recordHit(order.intent);
+    await expectFailure(executeDelegated(m, owner.publicKey, ownerAta, order.intent, 40_000_000, { ownerTokenAccount: auxiliary }), "OwnerTokenAccountNotAta");
+    expect((await tokenAccount(m, auxiliary)).amount.toString()).to.equal("100000000");
+    await expectFailure(revokeDelegated(m, owner, auxiliary, order.intent), "OwnerTokenAccountNotAta");
+    await expectSpender(owner.publicKey, m, 40_000_000, 1);
+    await expectApproval(m, auxiliary, spenderPda, 40_000_000);
+
+    await revokeDelegated(m, owner, ownerAta, order.intent);
+    await expectSpender(owner.publicKey, m, 0, 0);
+    await expectApproval(m, ownerAta, null, 0);
+  });
+
+  it("execute re-screens the mint: a mint closed and re-created at the same address with a transfer fee is rejected with MintTransferFeeNotSupported", async () => {
+    // Token-2022 mint with a close authority, so it can be closed at supply 0 and re-created.
+    const mintKp = Keypair.generate();
+    const createMintTx = async (extensions: ExtensionType[]) => {
+      const space = getMintLen(extensions);
+      const tx = new Transaction().add(
+        SystemProgram.createAccount({
+          fromPubkey: authority.publicKey,
+          newAccountPubkey: mintKp.publicKey,
+          space,
+          lamports: await provider.connection.getMinimumBalanceForRentExemption(space),
+          programId: TOKEN_2022_PROGRAM_ID,
+        }),
+        createInitializeMintCloseAuthorityInstruction(mintKp.publicKey, authority.publicKey, TOKEN_2022_PROGRAM_ID)
+      );
+      if (extensions.includes(ExtensionType.TransferFeeConfig)) {
+        tx.add(createInitializeTransferFeeConfigInstruction(mintKp.publicKey, null, null, 100, BigInt(1_000_000), TOKEN_2022_PROGRAM_ID));
+      }
+      tx.add(createInitializeMint2Instruction(mintKp.publicKey, DECIMALS, authority.publicKey, null, TOKEN_2022_PROGRAM_ID));
+      await provider.sendAndConfirm(tx, [mintKp], CONFIRMED);
+    };
+    await createMintTx([ExtensionType.MintCloseAuthority]);
+    const m = await mintCtx(mintKp.publicKey, TOKEN_2022_PROGRAM_ID);
+    const { owner, ownerAta } = await newOwner(m, 100_000_000);
+    const [spenderPda] = deriveOwnerSpenderPda(owner.publicKey, m.mint, program.programId);
+    const order = await createDelegated(m, owner, ownerAta, 100_000_000);
+    await recordHit(order.intent);
+
+    // Supply back to 0, close the mint, re-create it at the same address with a transfer fee.
+    await burnChecked(provider.connection, authority, ownerAta, m.mint, owner, 100_000_000, DECIMALS, [], CONFIRMED, TOKEN_2022_PROGRAM_ID);
+    await closeAccount(provider.connection, authority, m.mint, authority.publicKey, authority, [], CONFIRMED, TOKEN_2022_PROGRAM_ID);
+    expect(await provider.connection.getAccountInfo(m.mint)).to.equal(null);
+    await createMintTx([ExtensionType.MintCloseAuthority, ExtensionType.TransferFeeConfig]);
+    await mintTo(provider.connection, authority, m.mint, ownerAta, authority, 100_000_000, [], CONFIRMED, TOKEN_2022_PROGRAM_ID);
+    // The approval survived the burn and the balance covers the spend: the funding checks pass.
+    await expectApproval(m, ownerAta, spenderPda, 100_000_000);
+    expect((await tokenAccount(m, ownerAta)).amount.toString()).to.equal("100000000");
+
+    await expectFailure(executeDelegated(m, owner.publicKey, ownerAta, order.intent, 100_000_000), "MintTransferFeeNotSupported");
+    expect((await tokenAccount(m, ownerAta)).amount.toString()).to.equal("100000000");
+    expect("armed" in (await program.account.intentV0.fetch(order.intent)).status).to.equal(true);
+    await expectSpender(owner.publicKey, m, 100_000_000, 1);
+
+    // The owner can still cancel it.
+    await revokeDelegated(m, owner, ownerAta, order.intent);
+    await expectSpender(owner.publicKey, m, 0, 0);
   });
 });
