@@ -8,7 +8,7 @@ export default function HowItWorksPage() {
     <Page
       eyebrow="Docs"
       title="How an intent works"
-      lead="One intent goes from Armed to Executed or Revoked. Every step below is an instruction in the intent_vault program, or the keeper that calls it."
+      lead="One intent is created Armed and ends when it is executed or revoked, which closes its accounts. Every step below is an instruction in the intent_vault program, or the keeper that calls it."
     >
       <H2 id="lifecycle">The lifecycle</H2>
       <Steps>
@@ -17,7 +17,8 @@ export default function HowItWorksPage() {
             The owner signs <C>create_intent_v0</C>. The program checks the rule, stores it in a new{" "}
             <C>IntentV0</C> account, and moves the full <C>max_spend_amount</C> from the owner&apos;s token
             account into an escrow token account owned by the intent. The owner pays rent for both
-            accounts. The intent starts in status <C>Armed</C>.
+            accounts. The intent starts in status <C>Armed</C>, and its creation time is stored as{" "}
+            <C>last_attestation_ts</C>.
           </p>
         </Step>
         <Step title="The keeper watches CoinGecko">
@@ -39,8 +40,10 @@ export default function HowItWorksPage() {
           <p>
             The keeper sends one transaction with two instructions: the Ed25519 signature check, then{" "}
             <C>record_tick_v0</C>. The program verifies the signature and runs every{" "}
-            <a href="/docs/guardrails">guardrail</a>. If all pass, it adds one confirmation and stores
-            the reading&apos;s timestamp and price. If any fails, the whole transaction fails and nothing
+            <a href="/docs/guardrails">guardrail</a>. The reading&apos;s timestamp must be strictly after{" "}
+            <C>last_attestation_ts</C>: the intent&apos;s creation time for the first reading, the
+            previous reading after that. If all checks pass, it adds one confirmation and stores the
+            reading&apos;s timestamp and price. If any fails, the whole transaction fails and nothing
             changes.
           </p>
         </Step>
@@ -63,8 +66,9 @@ export default function HowItWorksPage() {
         <Step title="Refund">
           <p>
             In the same instruction, whatever is left in escrow after <C>spend_amount</C> goes back to
-            the owner&apos;s token account. The escrow token account is closed and its rent goes to the
-            owner. The intent is marked <C>Executed</C>.
+            the owner&apos;s token account. The escrow token account and the <C>IntentV0</C> account
+            are both closed, and the rent of both goes to the owner. The program emits{" "}
+            <C>IntentExecutedV0</C>.
           </p>
         </Step>
       </Steps>
@@ -73,8 +77,9 @@ export default function HowItWorksPage() {
       <p>
         While an intent is <C>Armed</C>, the owner can sign <C>revoke_intent_v0</C> at any time. The
         program returns the whole escrow balance to the owner&apos;s token account, closes the escrow
-        token account (rent to the owner), and marks the intent <C>Revoked</C>. Revoke works when the
-        protocol is paused and after the intent has expired.
+        token account and the <C>IntentV0</C> account (rent of both to the owner), and emits{" "}
+        <C>IntentRevokedV0</C>. Revoke works when the protocol is paused and after the intent has
+        expired.
       </p>
 
       <H2 id="expiry">Expiry</H2>
@@ -85,11 +90,17 @@ export default function HowItWorksPage() {
         automatically: the tokens stay in escrow until the owner revokes.
       </p>
 
-      <Callout title="Accounts that stay open">
+      <Callout title="No account stays open">
         <p>
-          Execute and revoke close the escrow token account. They do not close the <C>IntentV0</C>{" "}
-          account, so its rent stays in that account and the record of the intent stays on chain with
-          its final status.
+          Execute and revoke close both the escrow token account and the <C>IntentV0</C> account, so
+          the owner gets back all the rent paid at creation. After that the intent address holds no
+          account. The <C>IntentExecutedV0</C> and <C>IntentRevokedV0</C> events in the transaction
+          logs are the record of how it ended.
+        </p>
+        <p>
+          The owner can create a new intent with the same <C>intent_id</C>, which reuses the same
+          address. Readings signed for the old intent are rejected, because every reading must be
+          strictly newer than the new intent&apos;s creation time.
         </p>
       </Callout>
 

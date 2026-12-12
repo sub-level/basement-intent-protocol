@@ -147,7 +147,10 @@ pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result
         required_confirmations: args.required_confirmations,
         confirmation_cooldown_secs: args.confirmation_cooldown_secs,
         confirmations: 0,
-        last_attestation_ts: 0,
+        // Creation time is the replay floor: every attestation must be strictly newer than the
+        // intent. A closed intent's PDA can be re-created with the same `intent_id`, and this
+        // floor rejects any attestation signed before the re-creation.
+        last_attestation_ts: now,
         last_attested_price_e8: 0,
         expires_at: args.expires_at,
         status: IntentStatus::Armed,

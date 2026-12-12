@@ -21,6 +21,8 @@ pub enum TriggerCondition {
     PriceAtOrAbove,
 }
 
+/// `execute_intent_v0` and `revoke_intent_v0` close the intent account, so this program writes only
+/// `Armed`. `Executed` (1) and `Revoked` (2) stay in the enum so every stored byte value decodes.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug, InitSpace)]
 pub enum IntentStatus {
     Armed,
@@ -47,6 +49,8 @@ pub struct IntentV0 {
     pub required_confirmations: u8,
     pub confirmation_cooldown_secs: i64,
     pub confirmations: u8,
+    /// Intent creation time until the first tick, then the latest accepted attestation timestamp.
+    /// Every attestation must be strictly greater (replay floor).
     pub last_attestation_ts: i64,
     pub last_attested_price_e8: u64,
     pub expires_at: i64,

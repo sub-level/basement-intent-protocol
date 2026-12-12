@@ -48,7 +48,7 @@ export default function GuardrailsPage() {
       <Table
         head={["Check", "Error"]}
         rows={[
-          ["Timestamp is strictly after the last recorded reading", <C key="e">ReplayAttestation</C>],
+          ["Timestamp is strictly after the last recorded reading (for the first reading: after the intent was created)", <C key="e">ReplayAttestation</C>],
           [
             "After the first confirmation, at least confirmation_cooldown_secs since the last reading",
             <C key="e">CooldownNotElapsed</C>,

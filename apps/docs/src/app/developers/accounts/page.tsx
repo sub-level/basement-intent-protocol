@@ -45,7 +45,9 @@ export default function AccountsPage() {
         One per intent, at PDA <C>[&quot;intent&quot;, owner, intent_id LE]</C>. Size 286 bytes (8 +{" "}
         <C>INIT_SPACE</C>, with room for a 64 byte <C>asset_id</C>). Discriminator{" "}
         <C>[156,139,33,200,52,214,103,240]</C>. <C>asset_id</C> is the only variable length field and is
-        stored last, so every other field has a fixed offset.
+        stored last, so every other field has a fixed offset. Execute and revoke close the account and
+        return its rent to the owner, so a settled intent has no account at its address. Its outcome is
+        in the <C>IntentExecutedV0</C> or <C>IntentRevokedV0</C> event.
       </p>
       <Layout
         fields={[
@@ -66,10 +68,10 @@ export default function AccountsPage() {
           ["181", "required_confirmations", "u8", "1 to 5"],
           ["182", "confirmation_cooldown_secs", "i64", "Min gap between readings"],
           ["190", "confirmations", "u8", "Readings recorded so far"],
-          ["191", "last_attestation_ts", "i64", "Timestamp of the last reading"],
+          ["191", "last_attestation_ts", "i64", "Creation time until the first reading, then the last reading's timestamp"],
           ["199", "last_attested_price_e8", "u64", "Price of the last reading"],
           ["207", "expires_at", "i64", "Unix seconds"],
-          ["215", "status", "enum (u8)", "0 Armed, 1 Executed, 2 Revoked"],
+          ["215", "status", "enum (u8)", "0 Armed, 1 Executed, 2 Revoked; this program writes only Armed"],
           ["216", "bump", "u8", "Intent PDA bump"],
           ["217", "escrow_bump", "u8", "Escrow PDA bump"],
           ["218", "asset_id", "String", "u32 LE length, then up to 64 bytes"],

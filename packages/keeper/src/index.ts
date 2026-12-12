@@ -48,7 +48,15 @@ export async function evaluateAndStepIntent(
 ): Promise<KeeperStepResult> {
   const { provider, program, coingecko, attesterKeypair, keeperKeypair, intentPubkey } = params;
 
-  const intent = await program.account.intentV0.fetch(intentPubkey);
+  // Execute and revoke close the account: gone means another keeper (or the owner) finished it.
+  const intent = await program.account.intentV0.fetchNullable(intentPubkey);
+  if (!intent) {
+    return {
+      intentPubkey: intentPubkey.toBase58(),
+      action: "skipped",
+      reason: "Intent account is closed (executed or revoked)",
+    };
+  }
   const assetId: string = intent.assetId;
   const base = { intentPubkey: intentPubkey.toBase58(), assetId };
 

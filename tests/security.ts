@@ -70,6 +70,32 @@ describe("intent_vault — adversarial security test suite", () => {
     return blockTime ?? Math.floor(Date.now() / 1000);
   }
 
+  /** Cluster `Clock::unix_timestamp` of the slot that confirmed `signature` (its block time). */
+  async function blockTimeOf(signature: string): Promise<number> {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const tx = await provider.connection.getTransaction(signature, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+      });
+      if (tx?.blockTime != null) {
+        return tx.blockTime;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    throw new Error(`Block time for ${signature} not found at confirmed commitment`);
+  }
+
+  /** Polls until the cluster clock is strictly past `ts`. */
+  async function waitForClusterAfter(ts: number): Promise<void> {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if ((await clusterNow()) > ts) {
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    throw new Error(`Cluster clock did not pass ${ts}`);
+  }
+
   before(async () => {
     for (const kp of [attacker, keeper]) {
       const sig = await provider.connection.requestAirdrop(
@@ -198,8 +224,9 @@ describe("intent_vault — adversarial security test suite", () => {
     const [intentA] = deriveIntentPda(authority.publicKey, idA, program.programId);
     const [intentB] = deriveIntentPda(authority.publicKey, idB, program.programId);
 
+    let latestCreatedAt = 0;
     for (const id of [idA, idB]) {
-      await program.methods
+      const createSig = await program.methods
         .createIntentV0({
           intentId: id,
           destinationOwner: destinationOwner.publicKey,
@@ -223,6 +250,7 @@ describe("intent_vault — adversarial security test suite", () => {
           tokenProgram: TOKEN_PROGRAM_ID,
         })
         .rpc();
+      latestCreatedAt = Math.max(latestCreatedAt, await blockTimeOf(createSig));
     }
 
     // 1. Cross-intent replay: sign valid attestation for Intent A, try submitting to Intent B
@@ -231,7 +259,8 @@ describe("intent_vault — adversarial security test suite", () => {
       poolLiquidityUsdE2: new BN(50_000_000),
       top10HolderBps: 1500,
       securityFlags: 0,
-      timestamp: new BN(now),
+      // Strictly after both intents' creation (their replay floor).
+      timestamp: new BN(Math.max(await clusterNow(), latestCreatedAt + 1)),
     };
     const edIxForA = buildEd25519AttestationIx(
       secAttester,
@@ -398,6 +427,141 @@ describe("intent_vault — adversarial security test suite", () => {
       .accounts({ authority: authority.publicKey })
       .rpc();
   });
+  it("rejects attestations not newer than intent creation, including a fresh one signed for a closed intent re-created at the same PDA", async () => {
+    // JUP mint.
+    const assetId = "sol:JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+    const assetHash = hashAssetId(assetId);
+    const intentId = new BN(301);
+    const [intentPda] = deriveIntentPda(authority.publicKey, intentId, program.programId);
+    const [escrowPda] = deriveEscrowPda(intentPda, program.programId);
+    const config = await program.account.protocolConfigV0.fetch(protocolConfigPda);
+    const maxAgeSecs = Number(config.maxAttestationAgeSecs.toString());
+
+    const create = async (): Promise<string> =>
+      program.methods
+        .createIntentV0({
+          intentId,
+          destinationOwner: destinationOwner.publicKey,
+          assetId,
+          triggerCondition: { priceAtOrBelow: {} },
+          targetPriceE8: new BN("10000000000"), // $100
+          minPoolLiquidityUsdE2: new BN(10_000_000),
+          maxTop10HolderBps: 5000,
+          rejectMintAuthority: true,
+          rejectFreezeAuthority: true,
+          minSpendAmount: new BN(1_000_000),
+          maxSpendAmount: new BN(1_000_000),
+          requiredConfirmations: 1,
+          confirmationCooldownSecs: new BN(0),
+          expiresAt: new BN((await clusterNow()) + 3600),
+        })
+        .accounts({
+          owner: authority.publicKey,
+          escrowMint: mint,
+          ownerTokenAccount: ownerAta,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .rpc();
+    const revoke = () =>
+      program.methods
+        .revokeIntentV0()
+        .accounts({
+          owner: authority.publicKey,
+          intent: intentPda,
+          escrowMint: mint,
+          ownerTokenAccount: ownerAta,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .rpc();
+    const attestationAt = (ts: number): MarketAttestationInput => ({
+      priceE8: new BN("9500000000"), // $95 <= $100 target
+      poolLiquidityUsdE2: new BN(50_000_000),
+      top10HolderBps: 1500,
+      securityFlags: 0,
+      timestamp: new BN(ts),
+    });
+    const signFor = (att: MarketAttestationInput) =>
+      buildEd25519AttestationIx(secAttester, program.programId, intentPda, assetHash, att);
+    const tickTx = async (
+      att: MarketAttestationInput,
+      edIx = signFor(att)
+    ): Promise<Transaction> =>
+      new Transaction().add(
+        edIx,
+        await program.methods
+          .recordTickV0(att)
+          .accounts({
+            keeper: keeper.publicKey,
+            intent: intentPda,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+          })
+          .instruction()
+      );
+
+    // 1. First incarnation: the replay floor is the creation slot's clock time.
+    const createdA = await blockTimeOf(await create());
+    let intent = await program.account.intentV0.fetch(intentPda);
+    expect(intent.lastAttestationTs.toString()).to.equal(createdA.toString());
+    expect(intent.confirmations).to.equal(0);
+
+    // An attestation from 1s before creation is fresh (within max age) but predates the intent.
+    expect(maxAgeSecs).to.be.greaterThan(1);
+    await expectFailure(
+      provider.sendAndConfirm(await tickTx(attestationAt(createdA - 1)), [keeper]),
+      "ReplayAttestation"
+    );
+    // An attestation from the creation second itself is not strictly newer.
+    await expectFailure(
+      provider.sendAndConfirm(await tickTx(attestationAt(createdA)), [keeper]),
+      "ReplayAttestation"
+    );
+    intent = await program.account.intentV0.fetch(intentPda);
+    expect(intent.lastAttestationTs.toString()).to.equal(createdA.toString());
+    expect(intent.confirmations).to.equal(0);
+
+    // The attester signs a valid attestation 1s after creation; it is accepted on this intent.
+    const oldAtt = attestationAt(createdA + 1);
+    const oldEdIx = signFor(oldAtt);
+    await provider.sendAndConfirm(await tickTx(oldAtt, oldEdIx), [keeper]);
+    intent = await program.account.intentV0.fetch(intentPda);
+    expect(intent.confirmations).to.equal(1);
+    expect(intent.lastAttestationTs.toString()).to.equal(oldAtt.timestamp.toString());
+
+    // 2. Close the intent, then re-create the same PDA (same owner + intent_id) after oldAtt's time.
+    await waitForClusterAfter(createdA + 1);
+    await revoke();
+    expect(await provider.connection.getAccountInfo(intentPda)).to.equal(null);
+    expect(await provider.connection.getAccountInfo(escrowPda)).to.equal(null);
+
+    const createdB = await blockTimeOf(await create());
+    expect(createdB).to.be.greaterThan(createdA + 1); // polled past oldAtt's timestamp
+    intent = await program.account.intentV0.fetch(intentPda);
+    expect(intent.lastAttestationTs.toString()).to.equal(createdB.toString());
+    expect(intent.confirmations).to.equal(0);
+
+    // 3. The old signature still binds this program, PDA, and asset hash, and is still fresh
+    // (its age is within max_attestation_age_secs), so only the creation floor rejects it.
+    const oldAge = (await clusterNow()) - (createdA + 1);
+    expect(oldAge).to.be.at.most(maxAgeSecs);
+    await expectFailure(
+      provider.sendAndConfirm(await tickTx(oldAtt, oldEdIx), [keeper]),
+      "ReplayAttestation"
+    );
+    intent = await program.account.intentV0.fetch(intentPda);
+    expect(intent.confirmations).to.equal(0);
+    expect(intent.lastAttestationTs.toString()).to.equal(createdB.toString());
+
+    // 4. A new attestation strictly after re-creation is accepted.
+    const newAtt = attestationAt(Math.max(await clusterNow(), createdB + 1));
+    await provider.sendAndConfirm(await tickTx(newAtt), [keeper]);
+    intent = await program.account.intentV0.fetch(intentPda);
+    expect(intent.confirmations).to.equal(1);
+    expect(intent.lastAttestationTs.toString()).to.equal(newAtt.timestamp.toString());
+
+    await revoke();
+    expect(await provider.connection.getAccountInfo(intentPda)).to.equal(null);
+  });
+
   it("rejects malformed asset ids and non-neutral cg: guards onchain with named errors", async () => {
     const now = await clusterNow();
     let nextId = 200;

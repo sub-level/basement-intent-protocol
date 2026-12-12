@@ -16,6 +16,7 @@ pub struct RevokeIntentV0<'info> {
 
     #[account(
         mut,
+        close = owner,
         seeds = [INTENT_SEED, owner.key().as_ref(), &intent.intent_id.to_le_bytes()],
         bump = intent.bump,
         has_one = owner,
@@ -74,6 +75,7 @@ pub fn handler(ctx: Context<RevokeIntentV0>) -> Result<()> {
         )?;
     }
 
+    // Close the escrow token account to the owner. Anchor closes `intent` to the owner on exit.
     close_account(CpiContext::new_with_signer(
         ctx.accounts.token_program.to_account_info(),
         CloseAccount {
@@ -84,7 +86,6 @@ pub fn handler(ctx: Context<RevokeIntentV0>) -> Result<()> {
         signer_seeds,
     ))?;
 
-    ctx.accounts.intent.status = IntentStatus::Revoked;
     emit!(IntentRevokedV0 {
         intent: ctx.accounts.intent.key(),
         asset_id: ctx.accounts.intent.asset_id.clone(),

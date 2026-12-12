@@ -30,7 +30,7 @@ pub enum IntentError {
     StaleAttestation,
     #[msg("Attestation timestamp is too far in the future")]
     FutureAttestation,
-    #[msg("Attestation timestamp must be strictly greater than last tick")]
+    #[msg("Attestation timestamp must be strictly greater than the last tick or the intent creation time")]
     ReplayAttestation,
     #[msg("Confirmation cooldown has not elapsed since last tick")]
     CooldownNotElapsed,

@@ -24,12 +24,13 @@ pub struct ExecuteIntentV0<'info> {
     )]
     pub protocol_config: Box<Account<'info, ProtocolConfigV0>>,
 
-    /// CHECK: Receives closed escrow token account rent; verified against `intent.owner`.
+    /// CHECK: Receives the closed intent and escrow token account rent; verified against `intent.owner`.
     #[account(mut, address = intent.owner)]
     pub owner: UncheckedAccount<'info>,
 
     #[account(
         mut,
+        close = owner,
         seeds = [INTENT_SEED, intent.owner.as_ref(), &intent.intent_id.to_le_bytes()],
         bump = intent.bump,
     )]
@@ -229,7 +230,7 @@ pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Resu
         )?;
     }
 
-    // Close escrow token account and return rent SOL to the intent owner.
+    // Close the escrow token account to the owner. Anchor closes `intent` to the owner on exit.
     close_account(CpiContext::new_with_signer(
         ctx.accounts.token_program.to_account_info(),
         CloseAccount {
@@ -240,7 +241,6 @@ pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Resu
         signer_seeds,
     ))?;
 
-    ctx.accounts.intent.status = IntentStatus::Executed;
     emit!(IntentExecutedV0 {
         intent: ctx.accounts.intent.key(),
         asset_id: ctx.accounts.intent.asset_id.clone(),

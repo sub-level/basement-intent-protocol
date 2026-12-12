@@ -10,8 +10,10 @@ import {
 import {
   Keypair,
   PublicKey,
+  sendAndConfirmTransaction,
   SYSVAR_INSTRUCTIONS_PUBKEY,
   Transaction,
+  TransactionInstruction,
 } from "@solana/web3.js";
 import { expect } from "chai";
 import { createHash } from "crypto";
@@ -75,6 +77,51 @@ async function eventsOf(
   throw new Error(`Transaction ${signature} not found at confirmed commitment`);
 }
 
+/**
+ * Exact `IntentV0` account size from the field layout: 8 (discriminator) + 32 owner + 8 intent_id
+ * + 32 escrow_mint + 32 destination_owner + 32 asset_id_hash + 1 trigger_condition
+ * + 8 target_price_e8 + 8 min_pool_liquidity_usd_e2 + 2 max_top10_holder_bps
+ * + 1 reject_mint_authority + 1 reject_freeze_authority + 8 min_spend_amount + 8 max_spend_amount
+ * + 1 required_confirmations + 8 confirmation_cooldown_secs + 1 confirmations
+ * + 8 last_attestation_ts + 8 last_attested_price_e8 + 8 expires_at + 1 status + 1 bump
+ * + 1 escrow_bump + (4 + 64) asset_id = 286 bytes.
+ */
+const INTENT_V0_ACCOUNT_SIZE = 286;
+/** SPL Token account size (base layout, no extensions). */
+const SPL_TOKEN_ACCOUNT_SIZE = 165;
+
+/** Cluster `Clock::unix_timestamp` of the slot that confirmed `signature` (its block time). */
+async function blockTimeOf(
+  provider: anchor.AnchorProvider,
+  signature: string
+): Promise<number> {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const tx = await provider.connection.getTransaction(signature, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 0,
+    });
+    if (tx?.blockTime != null) {
+      return tx.blockTime;
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`Block time for ${signature} not found at confirmed commitment`);
+}
+
+/** Sends `ix` with `feePayer` paying the fee, so other signers' lamport deltas are fee-free. */
+async function sendPaidBy(
+  provider: anchor.AnchorProvider,
+  ix: TransactionInstruction,
+  feePayer: Keypair,
+  otherSigners: Keypair[] = []
+): Promise<string> {
+  const tx = new Transaction().add(ix);
+  tx.feePayer = feePayer.publicKey;
+  return sendAndConfirmTransaction(provider.connection, tx, [feePayer, ...otherSigners], {
+    commitment: "confirmed",
+  });
+}
+
 async function sendWithEd25519(
   provider: anchor.AnchorProvider,
   ed25519Ix: anchor.web3.TransactionInstruction,
@@ -121,6 +168,8 @@ describe("intent_vault — market-gated onchain intents", () => {
 
   let intent1Pda: PublicKey;
   let escrow1Pda: PublicKey;
+  /** Block time of intent 1's creation: its replay floor. */
+  let intent1CreatedAt: number;
 
   before(async () => {
     // Fund keeper for tx fees
@@ -182,6 +231,11 @@ describe("intent_vault — market-gated onchain intents", () => {
     const slot = await provider.connection.getSlot();
     const blockTime = await provider.connection.getBlockTime(slot);
     return blockTime ?? Math.floor(Date.now() / 1000);
+  }
+
+  /** A fresh attestation timestamp strictly after the intent's creation (its replay floor). */
+  async function freshTsAfter(createdAt: number): Promise<number> {
+    return Math.max(await clusterNow(), createdAt + 1);
   }
 
   it("initializes protocol config with exact parameters", async () => {
@@ -269,6 +323,13 @@ describe("intent_vault — market-gated onchain intents", () => {
     expect(built.escrowTokenAccount.toBase58()).to.equal(escrow1Pda.toBase58());
 
     const sig = await provider.sendAndConfirm(new Transaction().add(built.instruction), []);
+    intent1CreatedAt = await blockTimeOf(provider, sig);
+
+    const intentInfo = await provider.connection.getAccountInfo(intent1Pda);
+    expect(intentInfo?.data.length).to.equal(INTENT_V0_ACCOUNT_SIZE);
+    expect(intentInfo?.lamports).to.equal(
+      await provider.connection.getMinimumBalanceForRentExemption(INTENT_V0_ACCOUNT_SIZE)
+    );
 
     const intent = await program.account.intentV0.fetch(intent1Pda);
     expect(intent.owner.toBase58()).to.equal(authority.publicKey.toBase58());
@@ -288,7 +349,8 @@ describe("intent_vault — market-gated onchain intents", () => {
     expect(intent.requiredConfirmations).to.equal(2);
     expect(intent.confirmationCooldownSecs.toString()).to.equal("2");
     expect(intent.confirmations).to.equal(0);
-    expect(intent.lastAttestationTs.toString()).to.equal("0");
+    // The replay floor starts at the creation slot's clock time.
+    expect(intent.lastAttestationTs.toString()).to.equal(intent1CreatedAt.toString());
     expect(intent.lastAttestedPriceE8.toString()).to.equal("0");
     expect(intent.expiresAt.toString()).to.equal(expiresAt.toString());
     expect(intent.status).to.deep.equal({ armed: {} });
@@ -310,7 +372,7 @@ describe("intent_vault — market-gated onchain intents", () => {
   });
 
   it("blocks tick without Ed25519 signature, with rogue attester, or tampered payload", async () => {
-    const now = await clusterNow();
+    const now = await freshTsAfter(intent1CreatedAt);
     const validAttestation: MarketAttestationInput = {
       priceE8: new BN("11500000000"), // $115.00 <= $120.00 target
       poolLiquidityUsdE2: new BN(50_000_000), // $500k
@@ -382,7 +444,7 @@ describe("intent_vault — market-gated onchain intents", () => {
   });
 
   it("enforces all CoinGecko oracle & token security guardrails onchain", async () => {
-    const now = await clusterNow();
+    const now = await freshTsAfter(intent1CreatedAt);
     const base: MarketAttestationInput = {
       priceE8: new BN("11500000000"),
       poolLiquidityUsdE2: new BN(50_000_000),
@@ -450,7 +512,7 @@ describe("intent_vault — market-gated onchain intents", () => {
   });
 
   it("requires 2 spaced confirmations, blocks replay & overspend, then settles exact fees + refund", async () => {
-    const t1 = await clusterNow();
+    const t1 = await freshTsAfter(intent1CreatedAt);
     const tick1: MarketAttestationInput = {
       priceE8: new BN("11800000000"), // $118.00
       poolLiquidityUsdE2: new BN(50_000_000),
@@ -634,13 +696,9 @@ describe("intent_vault — market-gated onchain intents", () => {
     expect(keeperBal.toString()).to.equal("80000");
     expect((ownerAfter - ownerBefore).toString()).to.equal("20000000");
 
-    // Escrow closed & intent marked Executed
-    const closedEscrow = await provider.connection.getAccountInfo(escrow1Pda);
-    expect(closedEscrow).to.equal(null);
-
-    const executedIntent = await program.account.intentV0.fetch(intent1Pda);
-    expect(executedIntent.status).to.deep.equal({ executed: {} });
-    expect(executedIntent.assetId).to.equal(solAssetId);
+    // Escrow and intent closed (exact rent refund is asserted in the dedicated rent test).
+    expect(await provider.connection.getAccountInfo(escrow1Pda)).to.equal(null);
+    expect(await provider.connection.getAccountInfo(intent1Pda)).to.equal(null);
 
     const execEvents = await eventsOf(provider, program, executeSig);
     expect(execEvents.length).to.equal(1);
@@ -710,11 +768,9 @@ describe("intent_vault — market-gated onchain intents", () => {
     const ownerAfter = (await getAccount(provider.connection, ownerTokenAccount)).amount;
     expect(ownerAfter.toString()).to.equal(ownerBefore.toString());
 
-    const closedEscrow = await provider.connection.getAccountInfo(escrow2Pda);
-    expect(closedEscrow).to.equal(null);
-
-    const revokedIntent = await program.account.intentV0.fetch(intent2Pda);
-    expect(revokedIntent.status).to.deep.equal({ revoked: {} });
+    // Escrow and intent closed (exact rent refund is asserted in the dedicated rent test).
+    expect(await provider.connection.getAccountInfo(escrow2Pda)).to.equal(null);
+    expect(await provider.connection.getAccountInfo(intent2Pda)).to.equal(null);
 
     const revokeEvents = await eventsOf(provider, program, revokeSig);
     expect(revokeEvents.length).to.equal(1);
@@ -749,7 +805,8 @@ describe("intent_vault — market-gated onchain intents", () => {
       },
       { escrowMint, tokenProgram: TOKEN_PROGRAM_ID, programId: program.programId }
     );
-    await provider.sendAndConfirm(new Transaction().add(built.instruction), []);
+    const createSig = await provider.sendAndConfirm(new Transaction().add(built.instruction), []);
+    const intent3CreatedAt = await blockTimeOf(provider, createSig);
 
     const created = await program.account.intentV0.fetch(intent3Pda);
     expect(created.assetId).to.equal(stockAssetId);
@@ -766,7 +823,7 @@ describe("intent_vault — market-gated onchain intents", () => {
       poolLiquidityUsdE2: new BN(0),
       top10HolderBps: 0,
       securityFlags: 0,
-      timestamp: new BN(await clusterNow()),
+      timestamp: new BN(await freshTsAfter(intent3CreatedAt)),
     };
     await sendWithEd25519(
       provider,
@@ -806,8 +863,8 @@ describe("intent_vault — market-gated onchain intents", () => {
     // net_dest = 300_000_000 - 1_050_000 = 298_950_000
     const destAfter = (await getAccount(provider.connection, destinationTokenAccount)).amount;
     expect((destAfter - destBefore).toString()).to.equal("298950000");
-    const executed = await program.account.intentV0.fetch(intent3Pda);
-    expect(executed.status).to.deep.equal({ executed: {} });
+    expect(await provider.connection.getAccountInfo(intent3Pda)).to.equal(null);
+    expect(await provider.connection.getAccountInfo(escrow3Pda)).to.equal(null);
   });
 
   it("finds exactly the Armed intents with the SDK status-offset filter (keeper scan path)", async () => {
@@ -840,7 +897,7 @@ describe("intent_vault — market-gated onchain intents", () => {
       })
       .rpc();
 
-    // Intents 1 and 3 are Executed, 2 is Revoked, 4 is Armed.
+    // Intents 1 and 3 were executed and 2 revoked, so those accounts are closed; 4 is Armed.
     const armed = await program.account.intentV0.all([
       {
         memcmp: {
@@ -851,5 +908,162 @@ describe("intent_vault — market-gated onchain intents", () => {
     ]);
     expect(armed.map((a) => a.publicKey.toBase58())).to.deep.equal([intent4Pda.toBase58()]);
     expect(armed[0].account.assetId).to.equal(assetId4);
+  });
+
+  it("closes the intent on execute and on revoke, returning exactly its rent plus the escrow's rent to the owner", async () => {
+    // A dedicated owner with a small balance: the provider wallet's balance exceeds
+    // Number.MAX_SAFE_INTEGER, so its lamport deltas cannot be read exactly in JS.
+    const rentOwner = Keypair.generate();
+    const fundSig = await provider.connection.requestAirdrop(
+      rentOwner.publicKey,
+      anchor.web3.LAMPORTS_PER_SOL
+    );
+    await provider.connection.confirmTransaction(fundSig);
+    const rentOwnerTokenAccount = await createAssociatedTokenAccount(
+      provider.connection,
+      authority,
+      escrowMint,
+      rentOwner.publicKey
+    );
+    await mintTo(
+      provider.connection,
+      authority,
+      escrowMint,
+      rentOwnerTokenAccount,
+      authority,
+      2_000_000 // 2.000000 USDC: 1.000000 per intent
+    );
+
+    const intentRent =
+      await provider.connection.getMinimumBalanceForRentExemption(INTENT_V0_ACCOUNT_SIZE);
+    const escrowRent =
+      await provider.connection.getMinimumBalanceForRentExemption(SPL_TOKEN_ACCOUNT_SIZE);
+    const assetId = "cg:bitcoin";
+    const assetHash = Buffer.from(sha256(assetId));
+
+    const createFor = async (
+      intentId: BN
+    ): Promise<{ intent: PublicKey; escrow: PublicKey; createdAt: number }> => {
+      const [intent] = deriveIntentPda(rentOwner.publicKey, intentId, program.programId);
+      const [escrow] = deriveEscrowPda(intent, program.programId);
+      const sig = await program.methods
+        .createIntentV0({
+          intentId,
+          destinationOwner: destinationOwner.publicKey,
+          assetId,
+          triggerCondition: { priceAtOrBelow: {} },
+          targetPriceE8: new BN("5000000000000"), // $50,000.00
+          minPoolLiquidityUsdE2: new BN(0),
+          maxTop10HolderBps: 10_000,
+          rejectMintAuthority: false,
+          rejectFreezeAuthority: false,
+          minSpendAmount: new BN(1_000_000),
+          maxSpendAmount: new BN(1_000_000),
+          requiredConfirmations: 1,
+          confirmationCooldownSecs: new BN(0),
+          expiresAt: new BN((await clusterNow()) + 3600),
+        })
+        .accounts({
+          owner: rentOwner.publicKey,
+          escrowMint,
+          ownerTokenAccount: rentOwnerTokenAccount,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .signers([rentOwner])
+        .rpc();
+      // The owner funded exactly the rent-exempt minimum of each account.
+      expect((await provider.connection.getAccountInfo(intent))?.lamports).to.equal(intentRent);
+      expect((await provider.connection.getAccountInfo(escrow))?.lamports).to.equal(escrowRent);
+      return { intent, escrow, createdAt: await blockTimeOf(provider, sig) };
+    };
+
+    // Execute: the keeper pays the fee, so the owner's lamport delta is exactly the returned rent.
+    const toExecute = await createFor(new BN(5));
+    const tick: MarketAttestationInput = {
+      priceE8: new BN("4900000000000"), // $49,000.00
+      poolLiquidityUsdE2: new BN(0),
+      top10HolderBps: 0,
+      securityFlags: 0,
+      timestamp: new BN(await freshTsAfter(toExecute.createdAt)),
+    };
+    await sendWithEd25519(
+      provider,
+      buildEd25519AttestationIx(attester, program.programId, toExecute.intent, assetHash, tick),
+      await program.methods
+        .recordTickV0(tick)
+        .accounts({
+          keeper: keeper.publicKey,
+          intent: toExecute.intent,
+          instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+        })
+        .instruction(),
+      [keeper]
+    );
+    let ownerLamportsBefore = await provider.connection.getBalance(rentOwner.publicKey);
+    await sendPaidBy(
+      provider,
+      await program.methods
+        .executeIntentV0({ spendAmount: new BN(1_000_000) })
+        .accounts({
+          keeper: keeper.publicKey,
+          owner: rentOwner.publicKey,
+          intent: toExecute.intent,
+          escrowMint,
+          destinationTokenAccount,
+          ownerTokenAccount: rentOwnerTokenAccount,
+          treasuryTokenAccount,
+          keeperTokenAccount,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .instruction(),
+      keeper
+    );
+    expect(await provider.connection.getAccountInfo(toExecute.intent)).to.equal(null);
+    expect(await provider.connection.getAccountInfo(toExecute.escrow)).to.equal(null);
+    expect(
+      (await provider.connection.getBalance(rentOwner.publicKey)) - ownerLamportsBefore
+    ).to.equal(intentRent + escrowRent);
+
+    // Revoke: the keeper pays the fee; the owner signs and receives exactly the rent.
+    const toRevoke = await createFor(new BN(6));
+    ownerLamportsBefore = await provider.connection.getBalance(rentOwner.publicKey);
+    await sendPaidBy(
+      provider,
+      await program.methods
+        .revokeIntentV0()
+        .accounts({
+          owner: rentOwner.publicKey,
+          intent: toRevoke.intent,
+          escrowMint,
+          ownerTokenAccount: rentOwnerTokenAccount,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .instruction(),
+      keeper,
+      [rentOwner]
+    );
+    expect(await provider.connection.getAccountInfo(toRevoke.intent)).to.equal(null);
+    expect(await provider.connection.getAccountInfo(toRevoke.escrow)).to.equal(null);
+    // A closed intent cannot be revoked (or ticked/executed) again: the account no longer exists.
+    await expectAnchorError(
+      program.methods
+        .revokeIntentV0()
+        .accounts({
+          owner: rentOwner.publicKey,
+          intent: toRevoke.intent,
+          escrowMint,
+          ownerTokenAccount: rentOwnerTokenAccount,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .signers([rentOwner])
+        .rpc(),
+      "AccountNotInitialized"
+    );
+    expect(
+      (await provider.connection.getBalance(rentOwner.publicKey)) - ownerLamportsBefore
+    ).to.equal(intentRent + escrowRent);
+    // The escrowed 1.000000 USDC came back on revoke (the executed intent spent its 1.000000).
+    const rentOwnerTokens = await getAccount(provider.connection, rentOwnerTokenAccount);
+    expect(rentOwnerTokens.amount.toString()).to.equal("1000000");
   });
 });

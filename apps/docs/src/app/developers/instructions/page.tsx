@@ -123,7 +123,10 @@ export default function InstructionsPage() {
       />
       <p>
         The program sets <C>asset_id_hash = sha256(asset_id)</C>, <C>confirmations = 0</C>,{" "}
-        <C>last_attestation_ts = 0</C>, <C>last_attested_price_e8 = 0</C>, and <C>status = Armed</C>.
+        <C>last_attestation_ts</C> to the current cluster time, <C>last_attested_price_e8 = 0</C>, and{" "}
+        <C>status = Armed</C>. Starting <C>last_attestation_ts</C> at creation time means every reading
+        must be newer than the intent, so readings signed for a closed intent at the same address (same
+        owner and <C>intent_id</C>) are rejected.
       </p>
 
       <H2 id="record_tick_v0">record_tick_v0</H2>
@@ -149,7 +152,7 @@ export default function InstructionsPage() {
           ["pool_liquidity_usd_e2", "u64", "USD cents"],
           ["top10_holder_bps", "u16", "0 to 10000"],
           ["security_flags", "u8", "Bit 0 mint authority active, bit 1 freeze authority active"],
-          ["timestamp", "i64", "Unix seconds when the data was observed and signed"],
+          ["timestamp", "i64", "Unix seconds when the data was observed and signed; strictly after intent.last_attestation_ts"],
         ]}
       />
       <p>
@@ -159,15 +162,16 @@ export default function InstructionsPage() {
       <H2 id="execute_intent_v0">execute_intent_v0</H2>
       <p>
         Settles an intent that has its confirmations. Pays net, protocol fee, keeper fee, and refund
-        (each only if above zero), closes the escrow to the owner, and sets <C>status = Executed</C>.
-        Emits <C>IntentExecutedV0</C>. Discriminator <C>[132,209,139,17,154,134,0,169]</C>.
+        (each only if above zero), then closes the escrow token account and the intent account to the
+        owner, returning the rent of both. Emits <C>IntentExecutedV0</C>. Discriminator{" "}
+        <C>[132,209,139,17,154,134,0,169]</C>.
       </p>
       <Accounts
         rows={[
           ["keeper", "s", "Any key"],
           ["protocol_config", "", "PDA [\"protocol_config\"]"],
-          ["owner", "w", "Must equal intent.owner; receives escrow rent"],
-          ["intent", "w", "PDA [\"intent\", intent.owner, intent.intent_id LE]"],
+          ["owner", "w", "Must equal intent.owner; receives intent and escrow rent"],
+          ["intent", "w", "PDA [\"intent\", intent.owner, intent.intent_id LE]; closed to owner"],
           ["escrow_mint", "", "Must equal intent.escrow_mint"],
           ["escrow_token_account", "w", "PDA [\"escrow\", intent], authority = intent"],
           ["destination_token_account", "w", "mint = escrow_mint, authority = intent.destination_owner"],
@@ -184,14 +188,14 @@ export default function InstructionsPage() {
 
       <H2 id="revoke_intent_v0">revoke_intent_v0</H2>
       <p>
-        Owner cancels an Armed intent. Returns the whole escrow balance, closes the escrow to the owner,
-        and sets <C>status = Revoked</C>. Not blocked by pause or expiry. Emits <C>IntentRevokedV0</C>.
-        Discriminator <C>[163,138,237,14,211,38,161,49]</C>.
+        Owner cancels an Armed intent. Returns the whole escrow balance, then closes the escrow token
+        account and the intent account to the owner, returning the rent of both. Not blocked by pause
+        or expiry. Emits <C>IntentRevokedV0</C>. Discriminator <C>[163,138,237,14,211,38,161,49]</C>.
       </p>
       <Accounts
         rows={[
-          ["owner", "w, s", "Must equal intent.owner (has_one)"],
-          ["intent", "w", "PDA [\"intent\", owner, intent.intent_id LE]"],
+          ["owner", "w, s", "Must equal intent.owner (has_one); receives intent and escrow rent"],
+          ["intent", "w", "PDA [\"intent\", owner, intent.intent_id LE]; closed to owner"],
           ["escrow_mint", "", "Must equal intent.escrow_mint"],
           ["escrow_token_account", "w", "PDA [\"escrow\", intent], authority = intent"],
           ["owner_token_account", "w", "mint = escrow_mint, authority = owner"],

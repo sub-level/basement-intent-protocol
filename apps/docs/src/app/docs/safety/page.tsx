@@ -32,7 +32,11 @@ export default function SafetyPage() {
         </li>
         <li>
           <strong>No replay.</strong> Each reading&apos;s timestamp must be strictly after the last one
-          recorded for the intent.
+          recorded for the intent, and the first must be strictly after the intent&apos;s creation time.
+          Execute and revoke close the intent account, and the owner can create a new intent at the same
+          address with the same <C>intent_id</C>. The creation-time rule means a reading signed for the
+          old intent, even one still within the maximum attestation age, cannot count toward the new
+          one.
         </li>
         <li>
           <strong>Spaced confirmations.</strong> Several readings, a cooldown between them, and a reset
@@ -96,10 +100,6 @@ export default function SafetyPage() {
         <li>
           <strong>Program upgrades.</strong> The devnet program is deployed with the upgradeable loader.
           Whoever holds its upgrade authority can change the code.
-        </li>
-        <li>
-          <strong>Intent account rent.</strong> The <C>IntentV0</C> account is never closed, so its rent
-          is not returned.
         </li>
       </ul>
 
