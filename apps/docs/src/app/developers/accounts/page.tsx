@@ -1,0 +1,114 @@
+import type { Metadata } from "next";
+import { C, Callout, Code, H2, Page, Table } from "@/components/ui";
+
+export const metadata: Metadata = { title: "Account layouts" };
+
+type Field = readonly [offset: string, name: string, type: string, note: string];
+
+function Layout({ fields }: { fields: readonly Field[] }) {
+  return (
+    <Table
+      head={["Offset", "Field", "Type", "Meaning"]}
+      rows={fields.map(([offset, name, type, note]) => [offset, <C key="n">{name}</C>, <C key="t">{type}</C>, note])}
+    />
+  );
+}
+
+export default function AccountsPage() {
+  return (
+    <Page
+      eyebrow="Developers"
+      title="Account layouts"
+      lead="Borsh layouts of the two program accounts. Offsets are bytes from the start of account data, including the 8 byte Anchor discriminator."
+    >
+      <H2 id="protocol-config">ProtocolConfigV0</H2>
+      <p>
+        One per program, at PDA <C>[&quot;protocol_config&quot;]</C>. Size 118 bytes (8 +{" "}
+        <C>INIT_SPACE</C>). Discriminator <C>[194,57,103,50,225,35,105,121]</C>.
+      </p>
+      <Layout
+        fields={[
+          ["0", "discriminator", "[u8; 8]", "Anchor account discriminator"],
+          ["8", "authority", "Pubkey", "Signs update_protocol_v0"],
+          ["40", "treasury_token_owner", "Pubkey", "Owner of the treasury token account"],
+          ["72", "attester", "Pubkey", "The only key whose readings are accepted"],
+          ["104", "protocol_fee_bps", "u16", "At most 100"],
+          ["106", "keeper_fee_bps", "u16", "At most 50"],
+          ["108", "max_attestation_age_secs", "i64", "1 to 300"],
+          ["116", "paused", "bool", "Blocks create, tick, and execute"],
+          ["117", "bump", "u8", "PDA bump"],
+        ]}
+      />
+
+      <H2 id="intent">IntentV0</H2>
+      <p>
+        One per intent, at PDA <C>[&quot;intent&quot;, owner, intent_id LE]</C>. Size 286 bytes (8 +{" "}
+        <C>INIT_SPACE</C>, with room for a 64 byte <C>asset_id</C>). Discriminator{" "}
+        <C>[156,139,33,200,52,214,103,240]</C>. <C>asset_id</C> is the only variable length field and is
+        stored last, so every other field has a fixed offset.
+      </p>
+      <Layout
+        fields={[
+          ["0", "discriminator", "[u8; 8]", "Anchor account discriminator"],
+          ["8", "owner", "Pubkey", "Creator; signs revoke"],
+          ["40", "intent_id", "u64", "Owner chosen id, PDA seed"],
+          ["48", "escrow_mint", "Pubkey", "Mint of the escrowed tokens"],
+          ["80", "destination_owner", "Pubkey", "Owner of the payout token account"],
+          ["112", "asset_id_hash", "[u8; 32]", "sha256(asset_id)"],
+          ["144", "trigger_condition", "enum (u8)", "0 PriceAtOrBelow, 1 PriceAtOrAbove"],
+          ["145", "target_price_e8", "u64", "Trigger price, USD x 1e8"],
+          ["153", "min_pool_liquidity_usd_e2", "u64", "Pool floor, USD cents"],
+          ["161", "max_top10_holder_bps", "u16", "Top 10 holder cap"],
+          ["163", "reject_mint_authority", "bool", "Reject if mint authority is active"],
+          ["164", "reject_freeze_authority", "bool", "Reject if freeze authority is active"],
+          ["165", "min_spend_amount", "u64", "Lowest spend at execution"],
+          ["173", "max_spend_amount", "u64", "Highest spend; amount escrowed"],
+          ["181", "required_confirmations", "u8", "1 to 5"],
+          ["182", "confirmation_cooldown_secs", "i64", "Min gap between readings"],
+          ["190", "confirmations", "u8", "Readings recorded so far"],
+          ["191", "last_attestation_ts", "i64", "Timestamp of the last reading"],
+          ["199", "last_attested_price_e8", "u64", "Price of the last reading"],
+          ["207", "expires_at", "i64", "Unix seconds"],
+          ["215", "status", "enum (u8)", "0 Armed, 1 Executed, 2 Revoked"],
+          ["216", "bump", "u8", "Intent PDA bump"],
+          ["217", "escrow_bump", "u8", "Escrow PDA bump"],
+          ["218", "asset_id", "String", "u32 LE length, then up to 64 bytes"],
+        ]}
+      />
+
+      <H2 id="armed-filter">Finding Armed intents</H2>
+      <p>
+        The SDK exports <C>INTENT_V0_STATUS_OFFSET = 215</C> and <C>INTENT_STATUS_ARMED = 0</C>. The
+        keeper uses them as a <C>getProgramAccounts</C> memcmp filter:
+      </p>
+      <Code
+        code={`
+import * as anchor from "@coral-xyz/anchor";
+import { INTENT_STATUS_ARMED, INTENT_V0_STATUS_OFFSET } from "@basement-protocol/sdk";
+
+const armed = await program.account.intentV0.all([
+  {
+    memcmp: {
+      offset: INTENT_V0_STATUS_OFFSET,
+      bytes: anchor.utils.bytes.bs58.encode([INTENT_STATUS_ARMED]),
+    },
+  },
+]);
+`}
+      />
+
+      <H2 id="escrow">Escrow token account</H2>
+      <p>
+        A standard SPL or Token-2022 token account at PDA <C>[&quot;escrow&quot;, intent]</C>, with mint{" "}
+        <C>escrow_mint</C> and authority set to the intent PDA. It is closed on execute and revoke.
+      </p>
+
+      <Callout title="Read layouts from the IDL" tone="neutral">
+        <p>
+          In TypeScript, decode accounts with the generated IDL (<C>program.account.intentV0.fetch</C>)
+          rather than by hand. The offsets above are for filters and for clients without Anchor.
+        </p>
+      </Callout>
+    </Page>
+  );
+}

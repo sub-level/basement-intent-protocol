@@ -39,6 +39,34 @@ importers:
         specifier: ^5.6.3
         version: 5.9.3
 
+  apps/docs:
+    dependencies:
+      next:
+        specifier: ^15.1.6
+        version: 15.5.29(@types/node@22.20.7)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+      sugar-high:
+        specifier: ^2.7.1
+        version: 2.7.1
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.7
+      '@types/react':
+        specifier: ^19.0.0
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.3.0(@types/react@19.3.3)
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+
   apps/web:
     dependencies:
       '@basement-protocol/attester':
@@ -1052,6 +1080,9 @@ packages:
         optional: true
       babel-plugin-macros:
         optional: true
+
+  sugar-high@2.7.1:
+    resolution: {integrity: sha512-zAm12wQjl7Zx41MrOdX5qyFg2QH1y2GOk1K5sccVcStH5HKuCFxWoYEogptPEteF94RiHKBPXJ7CfuIc5IKv0w==}
 
   superstruct@0.15.5:
     resolution: {integrity: sha512-4AOeU+P5UuE/4nOUkmcQdW5y7i9ndt1cQd/3iUe+LTz3RxESf/W/5lg4B74HbDMMv8PHnPnGCQFH45kBcrQYoQ==}
@@ -2089,6 +2120,8 @@ snapshots:
     dependencies:
       client-only: 0.0.1
       react: 19.3.1
+
+  sugar-high@2.7.1: {}
 
   superstruct@0.15.5: {}
 

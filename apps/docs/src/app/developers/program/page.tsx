@@ -1,0 +1,113 @@
+import type { Metadata } from "next";
+import { C, H2, Page, Table } from "@/components/ui";
+import { PROGRAM_ID } from "@/lib/constants";
+
+export const metadata: Metadata = { title: "Program and cluster" };
+
+export default function ProgramPage() {
+  return (
+    <Page
+      eyebrow="Developers"
+      title="Program and cluster"
+      lead="Program id, PDA seeds, constants, and events for intent_vault."
+    >
+      <H2 id="id">Program id</H2>
+      <Table
+        head={["Item", "Value"]}
+        rows={[
+          ["Program id", <C key="v">{PROGRAM_ID}</C>],
+          ["Source", <C key="v">declare_id!</C>],
+          ["Clusters", "localnet and devnet in Anchor.toml, same id"],
+          ["SDK constant", <C key="v">INTENT_VAULT_PROGRAM_ID</C>],
+        ]}
+      />
+
+      <H2 id="pdas">PDAs</H2>
+      <Table
+        head={["Account", "Seeds", "SDK helper"]}
+        rows={[
+          [<C key="a">ProtocolConfigV0</C>, <C key="s">[&quot;protocol_config&quot;]</C>, <C key="h">deriveProtocolConfigPda</C>],
+          [
+            <C key="a">IntentV0</C>,
+            <C key="s">[&quot;intent&quot;, owner, intent_id as u64 LE]</C>,
+            <C key="h">deriveIntentPda</C>,
+          ],
+          [<C key="a">escrow token account</C>, <C key="s">[&quot;escrow&quot;, intent]</C>, <C key="h">deriveEscrowPda</C>],
+        ]}
+      />
+      <p>
+        One owner can hold many intents by using different <C>intent_id</C> values. The program stores
+        each bump and never recomputes it.
+      </p>
+
+      <H2 id="constants">Constants</H2>
+      <p>
+        From <C>programs/intent_vault/src/constants.rs</C>.
+      </p>
+      <Table
+        head={["Constant", "Value", "Meaning"]}
+        rows={[
+          [<C key="c">ATTESTATION_DOMAIN</C>, <C key="v">b&quot;BASEMENT_INTENT_V0&quot;</C>, "18 byte prefix of every signed message"],
+          [<C key="c">ATTESTATION_MESSAGE_LEN</C>, "141", "Signed message length in bytes"],
+          [<C key="c">BPS_DENOMINATOR</C>, "10000", "100.00%"],
+          [<C key="c">MAX_PROTOCOL_FEE_BPS</C>, "100", "Protocol fee cap, 1.00%"],
+          [<C key="c">MAX_KEEPER_FEE_BPS</C>, "50", "Keeper fee cap, 0.50%"],
+          [<C key="c">MAX_ATTESTATION_AGE_LIMIT_SECS</C>, "300", "Upper bound for max_attestation_age_secs"],
+          [<C key="c">MAX_FUTURE_SKEW_SECS</C>, "15", "How far ahead of the cluster clock a reading may be"],
+          [<C key="c">MIN_CONFIRMATIONS</C>, "1", "Lowest required_confirmations"],
+          [<C key="c">MAX_CONFIRMATIONS</C>, "5", "Highest required_confirmations"],
+          [<C key="c">MAX_CONFIRMATION_WINDOW_MULTIPLIER</C>, "10", "Gap over cooldown x 10 resets the count"],
+          [<C key="c">MIN_CONFIRMATION_WINDOW_SECS</C>, "60", "Lower bound of that reset window"],
+          [<C key="c">FLAG_MINT_AUTHORITY_ACTIVE</C>, "0b01", "Bit 0 of security_flags"],
+          [<C key="c">FLAG_FREEZE_AUTHORITY_ACTIVE</C>, "0b10", "Bit 1 of security_flags"],
+          [<C key="c">MAX_ASSET_ID_LEN</C>, "64", "Max asset id bytes"],
+          [<C key="c">ASSET_ID_PREFIX_SOLANA_MINT</C>, <C key="v">&quot;sol:&quot;</C>, "Solana mint prefix"],
+          [<C key="c">ASSET_ID_PREFIX_COINGECKO_COIN</C>, <C key="v">&quot;cg:&quot;</C>, "CoinGecko coin prefix"],
+          [<C key="c">COIN_ASSET_MIN_POOL_LIQUIDITY_USD_E2</C>, "0", "Required pool floor for cg: intents"],
+          [<C key="c">COIN_ASSET_MAX_TOP10_HOLDER_BPS</C>, "10000", "Required holder cap for cg: intents"],
+        ]}
+      />
+      <p>
+        The maximum attestation age itself is not a constant. It is <C>max_attestation_age_secs</C> in{" "}
+        <C>ProtocolConfigV0</C>, set by the authority to 1 to 300 s. Devnet uses 30 s. The confirmation
+        cooldown is <C>confirmation_cooldown_secs</C>, set per intent.
+      </p>
+
+      <H2 id="units">Units</H2>
+      <Table
+        head={["Suffix", "Unit", "Example"]}
+        rows={[
+          [<C key="s">_e8</C>, "USD scaled by 1e8", "$125.50 = 12550000000"],
+          [<C key="s">_usd_e2</C>, "USD cents", "$250,000.00 = 25000000"],
+          [<C key="s">_bps</C>, "Basis points, 10000 = 100%", "5000 = 50%"],
+          [<C key="s">_amount</C>, "Base units of the escrow mint", "1 USDC = 1000000"],
+          [<C key="s">_secs, _ts, expires_at</C>, "Unix seconds (i64)", ""],
+        ]}
+      />
+
+      <H2 id="events">Events</H2>
+      <Table
+        head={["Event", "Emitted by", "Fields"]}
+        wrap
+        rows={[
+          [
+            <C key="e">IntentCreatedV0</C>,
+            <C key="i">create_intent_v0</C>,
+            <C key="f">intent, owner, asset_id, asset_id_hash, trigger_condition, target_price_e8, max_spend_amount, expires_at</C>,
+          ],
+          [
+            <C key="e">IntentTickRecordedV0</C>,
+            <C key="i">record_tick_v0</C>,
+            <C key="f">intent, asset_id, price_e8, attestation_ts, confirmations, required_confirmations</C>,
+          ],
+          [
+            <C key="e">IntentExecutedV0</C>,
+            <C key="i">execute_intent_v0</C>,
+            <C key="f">intent, asset_id, keeper, spend_amount, net_destination_amount, protocol_fee, keeper_fee, refund_amount</C>,
+          ],
+          [<C key="e">IntentRevokedV0</C>, <C key="i">revoke_intent_v0</C>, <C key="f">intent, asset_id, refund_amount</C>],
+        ]}
+      />
+    </Page>
+  );
+}

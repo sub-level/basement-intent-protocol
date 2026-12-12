@@ -1,0 +1,68 @@
+import { Button, C, Card, Cards, H2, Page } from "@/components/ui";
+
+export default function OverviewPage() {
+  return (
+    <Page
+      eyebrow="Docs"
+      title="Basement Intent Protocol"
+      lead="A Solana program that holds your tokens in escrow and only pays them out when signed CoinGecko market data says your condition happened."
+    >
+      <div className="buttons">
+        <Button href="/docs/how-it-works" variant="orange">
+          How an intent works
+        </Button>
+        <Button href="/developers">Developer quickstart</Button>
+      </div>
+
+      <H2 id="what">What it is</H2>
+      <p>
+        An intent is a rule like &quot;if NVDAx drops below $160, pay up to 300 USDC to this
+        seller&quot;. You write the rule once. The program <C>intent_vault</C> stores it in an account on
+        Solana and moves your tokens (any SPL or Token-2022 mint) into an escrow account that only the
+        program controls.
+      </p>
+      <p>
+        A keeper watches the market on CoinGecko. When the price meets your rule, it submits a market
+        reading signed by the protocol&apos;s attester key. The program checks the signature, the age of
+        the reading, and every limit you set. After enough readings pass, the keeper settles: the
+        program pays the destination, takes fees, refunds anything unspent, and closes the escrow.
+      </p>
+
+      <H2 id="problem">The problem it solves</H2>
+      <p>
+        Wallet spending limits check who is spending and how much. They do not see the market. If an AI
+        agent misreads a prompt or is tricked, a static limit still lets it spend inside the cap: on a
+        thin pool, on a token whose mint authority is still live, or when the price condition never
+        happened.
+      </p>
+      <p>
+        This protocol moves the market check onchain. The program itself rejects a payout unless a
+        signed, fresh reading shows the trigger price was met, and, for Solana tokens, that pool
+        liquidity, holder concentration, and mint and freeze authority meet the limits stored in the
+        intent.
+      </p>
+
+      <H2 id="start">Where to go next</H2>
+      <Cards>
+        <Card href="/docs/how-it-works" title="How an intent works">
+          Create, escrow, ticks, confirmations, execute, refund, revoke, and expiry.
+        </Card>
+        <Card href="/docs/guardrails" title="Guardrails">
+          Every check the program runs before it records a reading or pays out.
+        </Card>
+        <Card href="/docs/assets" title="Supported assets">
+          Any Solana mint with <C>sol:</C> or any CoinGecko coin with <C>cg:</C>.
+        </Card>
+        <Card href="/docs/safety" title="Safety model">
+          What the program enforces, and what it does not protect against.
+        </Card>
+        <Card href="/developers/instructions" title="Program instructions">
+          All six instructions with their accounts and args.
+        </Card>
+        <Card href="/developers/sdk" title="SDK">
+          Build <C>create_intent_v0</C> without Anchor, derive PDAs, sign attestations.
+        </Card>
+      </Cards>
+    </Page>
+  );
+}
