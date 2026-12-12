@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { highlight, type LanguageName } from "sugar-high";
+import { CopyPage } from "./CopyPage";
 import { Pager } from "./Pager";
 
 /** Inline code. */
@@ -21,7 +22,10 @@ export function Page({
 }) {
   return (
     <article className="article">
-      <p className="eyebrow">{eyebrow}</p>
+      <div className="article-top">
+        <p className="eyebrow">{eyebrow}</p>
+        <CopyPage />
+      </div>
       <h1>{title}</h1>
       {lead ? <p className="lead">{lead}</p> : null}
       {children}
@@ -50,7 +54,7 @@ export function Code({
 }) {
   const html = highlight(code.replace(/^\n+|\s+$/g, ""), { lang });
   return (
-    <div className="code">
+    <div className="code" data-lang={lang}>
       {title ? <div className="code-title">{title}</div> : null}
       <pre>
         <code dangerouslySetInnerHTML={{ __html: html }} />

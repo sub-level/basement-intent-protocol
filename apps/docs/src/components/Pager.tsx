@@ -12,7 +12,7 @@ export function Pager() {
   const next = index < ALL_PAGES.length - 1 ? ALL_PAGES[index + 1] : undefined;
 
   return (
-    <nav className="pager" aria-label="Pages">
+    <nav className="pager" aria-label="Pages" data-copy-skip>
       {prev ? (
         <Link href={prev.href} className="pager-link">
           <span className="pager-label">Previous</span>
