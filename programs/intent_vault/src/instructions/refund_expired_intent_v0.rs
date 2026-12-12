@@ -4,7 +4,7 @@ use anchor_spl::token_interface::{
     TransferChecked,
 };
 
-use crate::constants::{ESCROW_SEED, INTENT_SEED};
+use crate::constants::{ESCROW_SEED, FUNDING_MODE_ESCROW, INTENT_SEED};
 use crate::errors::IntentError;
 use crate::intent_seeds;
 use crate::state::{IntentExpiredRefundedV0, IntentStatus, IntentV0};
@@ -26,6 +26,7 @@ pub struct RefundExpiredIntentV0<'info> {
         close = owner,
         seeds = [INTENT_SEED, intent.owner.as_ref(), &intent.intent_id.to_le_bytes()],
         bump = intent.bump,
+        constraint = intent.funding_mode == FUNDING_MODE_ESCROW @ IntentError::WrongFundingMode,
     )]
     pub intent: Account<'info, IntentV0>,
 

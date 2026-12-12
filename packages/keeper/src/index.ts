@@ -1,6 +1,6 @@
 import * as anchor from "@coral-xyz/anchor";
 import { BN, Program } from "@coral-xyz/anchor";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { getAccount, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
   Keypair,
   PublicKey,
@@ -14,8 +14,10 @@ import {
   signSnapshotForIntent,
 } from "@basement-protocol/attester";
 import {
+  deriveOwnerSpenderPda,
   deriveProtocolConfigPda,
   FLAG_FREEZE_AUTHORITY_ACTIVE,
+  FUNDING_MODE_DELEGATED,
   FLAG_MINT_AUTHORITY_ACTIVE,
   hashAssetId,
   INTENT_STATUS_ARMED,
@@ -28,7 +30,15 @@ import type { IntentVault } from "../../../target/types/intent_vault";
 export interface KeeperStepResult {
   intentPubkey: string;
   assetId?: string;
-  action: "skipped" | "tick_recorded" | "miss_recorded" | "executed" | "refunded" | "failed";
+  action:
+    | "skipped"
+    | "tick_recorded"
+    | "miss_recorded"
+    | "executed"
+    | "refunded"
+    | "expired"
+    | "underfunded"
+    | "failed";
   reason: string;
   txSignature?: string;
   snapshot?: MarketSnapshot;
@@ -191,6 +201,43 @@ export function planKeeperStep(
   return { kind: "record" };
 }
 
+/** Program errors that mean a delegated order's funds or approval are gone (the intent stays Armed). */
+export const DELEGATED_FUNDING_ERRORS = ["DelegatedFundsUnavailable", "DelegationMissing"] as const;
+
+/** Prefix of every `underfunded` reason, so operators can grep one string. */
+export const UNDERFUNDED_REASON_PREFIX = "underfunded / approval missing";
+
+/**
+ * Mirrors the funding checks of `execute_delegated_intent_v0` against the owner's token account:
+ * returns why `spendAmount` cannot be pulled right now, or `null` when it can. Checked before a
+ * reading is signed, so an underfunded order never burns an attester sequence on a reverted
+ * transaction.
+ */
+export function delegatedFundingProblem(
+  account: { amount: bigint; delegate: PublicKey | null; delegatedAmount: bigint } | null,
+  ownerSpender: PublicKey,
+  spendAmount: bigint
+): string | null {
+  if (!account) {
+    return "the owner's token account does not exist (DelegationMissing)";
+  }
+  if (!account.delegate || !account.delegate.equals(ownerSpender)) {
+    return "the owner's token account no longer approves the owner spender (DelegationMissing)";
+  }
+  if (account.delegatedAmount < spendAmount) {
+    return `the approval covers ${account.delegatedAmount} of ${spendAmount} base units (DelegationMissing)`;
+  }
+  if (account.amount < spendAmount) {
+    return `the owner's token account holds ${account.amount} of ${spendAmount} base units (DelegatedFundsUnavailable)`;
+  }
+  return null;
+}
+
+function isDelegatedFundingError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return DELEGATED_FUNDING_ERRORS.some((name) => message.includes(name));
+}
+
 export interface KeeperContext {
   provider: anchor.AnchorProvider;
   program: Program<IntentVault>;
@@ -236,7 +283,29 @@ export async function evaluateAndStepIntent(
   }
 
   const nowSecs = Math.floor(Date.now() / 1000);
+  const delegated = intent.fundingMode === FUNDING_MODE_DELEGATED;
   if (BigInt(intent.expiresAt.toString()) <= BigInt(nowSecs)) {
+    if (delegated) {
+      // Expired delegated order: close it and release its reservation (permissionless, works
+      // while paused). No tokens move: they never left the owner's wallet.
+      const txSig = await program.methods
+        .expireDelegatedIntentV0()
+        // `intent` and `owner_spender` seeds reference the intent's stored fields.
+        .accountsPartial({
+          caller: keeperKeypair.publicKey,
+          owner: intent.owner,
+          intent: intentPubkey,
+          ownerSpender: deriveOwnerSpenderPda(intent.owner, intent.escrowMint, program.programId)[0],
+        })
+        .signers([keeperKeypair])
+        .rpc();
+      return {
+        ...base,
+        action: "expired",
+        reason: "Delegated intent expired; closed it and released its reservation (rent to the owner)",
+        txSignature: txSig,
+      };
+    }
     // Expired: return the escrow and rent to the owner (permissionless, works while paused).
     const mintInfo = await provider.connection.getAccountInfo(intent.escrowMint);
     if (!mintInfo) {
@@ -307,30 +376,75 @@ export async function evaluateAndStepIntent(
   const tokenProgram = mintInfo.owner;
   const ata = (owner: PublicKey) =>
     getAssociatedTokenAddressSync(intent.escrowMint, owner, true, tokenProgram);
-  // The keeper always spends max_spend_amount; execute refunds the rest of the escrow to the owner.
+  // The keeper always spends max_spend_amount. Escrow mode refunds the rest of the escrow to the
+  // owner; delegated mode pulls it from the owner's token account (owner ATA) via the spender PDA.
+  const [ownerSpender] = deriveOwnerSpenderPda(intent.owner, intent.escrowMint, program.programId);
+  const settleAccounts = {
+    keeper: keeperKeypair.publicKey,
+    owner: intent.owner,
+    intent: intentPubkey,
+    escrowMint: intent.escrowMint,
+    destinationTokenAccount: ata(intent.destinationOwner),
+    ownerTokenAccount: ata(intent.owner),
+    treasuryTokenAccount: ata(config.treasuryTokenOwner),
+    keeperTokenAccount: ata(keeperKeypair.publicKey),
+    tokenProgram,
+  };
   const executeIx = () =>
-    program.methods
-      .executeIntentV0({ spendAmount: intent.maxSpendAmount })
-      // `intent` seeds reference its own stored fields, so it is passed explicitly.
-      .accountsPartial({
-        keeper: keeperKeypair.publicKey,
-        owner: intent.owner,
-        intent: intentPubkey,
-        escrowMint: intent.escrowMint,
-        destinationTokenAccount: ata(intent.destinationOwner),
-        ownerTokenAccount: ata(intent.owner),
-        treasuryTokenAccount: ata(config.treasuryTokenOwner),
-        keeperTokenAccount: ata(keeperKeypair.publicKey),
-        tokenProgram,
-      })
-      .instruction();
+    delegated
+      ? program.methods
+          .executeDelegatedIntentV0({ spendAmount: intent.maxSpendAmount })
+          // `intent` and `owner_spender` seeds reference the intent's stored fields.
+          .accountsPartial({ ...settleAccounts, ownerSpender })
+          .instruction()
+      : program.methods
+          .executeIntentV0({ spendAmount: intent.maxSpendAmount })
+          // `intent` seeds reference its own stored fields, so it is passed explicitly.
+          .accountsPartial(settleAccounts)
+          .instruction();
   const settled = `Settled ${intent.maxSpendAmount.toString()} base units atomically onchain`;
 
+  // A delegated order fires only while the owner's wallet still holds the funds and approves the
+  // spender. Checked before anything is signed; the order stays Armed and is retried every scan
+  // until it expires.
+  let fundingProblem: string | null = null;
+  if (delegated) {
+    let ownerAccount: Awaited<ReturnType<typeof getAccount>> | null = null;
+    try {
+      ownerAccount = await getAccount(provider.connection, ata(intent.owner), "confirmed", tokenProgram);
+    } catch {
+      ownerAccount = null;
+    }
+    fundingProblem = delegatedFundingProblem(
+      ownerAccount,
+      ownerSpender,
+      BigInt(intent.maxSpendAmount.toString())
+    );
+  }
+  const underfunded = (detail: string): KeeperStepResult => ({
+    ...base,
+    action: "underfunded",
+    reason: `${UNDERFUNDED_REASON_PREFIX}: ${detail}; the order stays Armed and is retried until it expires`,
+    snapshot,
+  });
+  const runComplete = run.confirmations >= run.requiredConfirmations;
+  if (fundingProblem !== null && (plan.kind === "execute" || runComplete)) {
+    // Nothing to gain from a reading the order cannot settle on: sign nothing, send nothing.
+    return underfunded(fundingProblem);
+  }
+
   if (plan.kind === "execute") {
-    const txSig = await provider.sendAndConfirm(new Transaction().add(await executeIx()), [
-      keeperKeypair,
-    ]);
-    return { ...base, action: "executed", reason: settled, txSignature: txSig, snapshot };
+    try {
+      const txSig = await provider.sendAndConfirm(new Transaction().add(await executeIx()), [
+        keeperKeypair,
+      ]);
+      return { ...base, action: "executed", reason: settled, txSignature: txSig, snapshot };
+    } catch (err) {
+      if (delegated && isDelegatedFundingError(err)) {
+        return underfunded(err instanceof Error ? err.message : String(err));
+      }
+      throw err;
+    }
   }
 
   const bundle = signSnapshotForIntent(
@@ -362,12 +476,27 @@ export async function evaluateAndStepIntent(
           Number(bundle.attestation.timestamp.toString())
         )
       : 0;
-  const executeAfter = confirmationsAfter !== null && confirmationsAfter >= run.requiredConfirmations;
+  // An underfunded delegated order still builds its run (ticks alone), so it can fire as soon as
+  // the owner tops up or re-approves.
+  const executeAfter =
+    fundingProblem === null &&
+    confirmationsAfter !== null &&
+    confirmationsAfter >= run.requiredConfirmations;
   const tx = new Transaction().add(bundle.ed25519Instruction, recordTickIx);
   if (executeAfter) {
     tx.add(await executeIx());
   }
-  const txSig = await provider.sendAndConfirm(tx, [keeperKeypair]);
+  let txSig: string;
+  try {
+    txSig = await provider.sendAndConfirm(tx, [keeperKeypair]);
+  } catch (err) {
+    // The funds moved between the check above and the transaction: the whole transaction (tick
+    // included) reverted, and the intent stays Armed.
+    if (delegated && executeAfter && isDelegatedFundingError(err)) {
+      return underfunded(err instanceof Error ? err.message : String(err));
+    }
+    throw err;
+  }
 
   if (executeAfter) {
     return {
@@ -390,6 +519,13 @@ export async function evaluateAndStepIntent(
   // The program decides whether the hit extends the run or restarts it (sequence gap, stale
   // window): report the stored count.
   const after = await program.account.intentV0.fetch(intentPubkey);
+  if (fundingProblem !== null && after.confirmations >= after.requiredConfirmations) {
+    return {
+      ...underfunded(fundingProblem),
+      reason: `Recorded CoinGecko confirmation ${after.confirmations}/${after.requiredConfirmations} at $${snapshot.priceUsd} but did not settle: ${UNDERFUNDED_REASON_PREFIX}: ${fundingProblem}; the order stays Armed and is retried until it expires`,
+      txSignature: txSig,
+    };
+  }
   return {
     ...base,
     action: "tick_recorded",

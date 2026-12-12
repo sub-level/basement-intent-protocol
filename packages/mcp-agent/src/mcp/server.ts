@@ -116,7 +116,8 @@ export function createBasementMcpServer(deps: ToolDeps, secrets: readonly string
     {
       title: "Prepare create intent",
       description:
-        "Builds an unsigned create_intent_v0 transaction that escrows max_spend of escrow_mint and arms a CoinGecko-gated intent. " +
+        "Builds an unsigned transaction that arms a CoinGecko-gated intent. funding_mode \"escrow\" (default) uses create_intent_v0 and moves max_spend of escrow_mint into the intent's escrow now; " +
+        "funding_mode \"delegated\" uses create_delegated_intent_v0: the tokens stay in the owner's wallet, which approves the owner's spender PDA for the sum of its open delegated orders on that mint (replacing any other app's approval on that token account), and the order can only fire while the wallet still holds the funds and that approval. " +
         "Applies the program's checks first and refuses with its error names (InvalidPubkey, ZeroTargetPrice, ZeroSpendAmount, InvalidSpendBounds, InvalidRequiredConfirmations, InvalidCooldown, CooldownTooShort, CooldownTooLong, CooldownExceedsExpiry, InvalidHolderBps, InvalidExpiry, CoinAssetGuardsNotNeutral, ProtocolPaused, asset id errors), " +
         "plus server checks (MalformedPublicKey, InvalidDecimalAmount, ExcessDecimalPrecision, AmountExceedsU64, InvalidExpiryInput, ProtocolConfigNotFound, EscrowMintNotFound, UnsupportedTokenProgram, OwnerTokenAccountNotFound, OwnerTokenAccountMismatch, InsufficientOwnerBalance, IntentIdInUse). " +
         "Returns transaction_base64, the intent PDA, and a plain summary. " +
@@ -132,7 +133,7 @@ export function createBasementMcpServer(deps: ToolDeps, secrets: readonly string
     {
       title: "Get intent",
       description:
-        "Decodes one IntentV0 account with the program's Anchor IDL. Executed and revoked intents are closed, so a missing account refuses with IntentNotFound: \"not found, it may have been executed or revoked (closed)\". " +
+        "Decodes one IntentV0 account with the program's Anchor IDL, including its funding_mode (escrow or delegated). Executed and revoked intents are closed, so a missing account refuses with IntentNotFound: \"not found, it may have been executed or revoked (closed)\". " +
         "Also refuses with MalformedPublicKey, AccountNotOwnedByProgram, or AccountNotIntentV0.",
       inputSchema: getIntentShape,
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -157,8 +158,9 @@ export function createBasementMcpServer(deps: ToolDeps, secrets: readonly string
     {
       title: "Prepare revoke intent",
       description:
-        "Builds an unsigned revoke_intent_v0 transaction that refunds the escrow to the owner and closes the escrow and intent accounts. Creates the owner's associated token account first when it is missing. " +
-        "Refuses with IntentNotFound, IntentOwnerMismatch, IntentNotArmed, EscrowTokenAccountNotFound, OwnerTokenAccountNotFound, MalformedPublicKey. " +
+        "Builds an unsigned revoke transaction for the intent's funding mode. Escrow: revoke_intent_v0 refunds the escrow to the owner and closes the escrow and intent accounts. " +
+        "Delegated: revoke_delegated_intent_v0 closes the intent and lowers the wallet's approval to what the owner's other open delegated orders still reserve (clearing it at 0). Creates the owner's associated token account first when it is missing. " +
+        "Refuses with IntentNotFound, IntentOwnerMismatch, IntentNotArmed, EscrowTokenAccountNotFound, OwnerSpenderNotFound, OwnerTokenAccountNotFound, MalformedPublicKey. " +
         NON_CUSTODIAL_NOTE,
       inputSchema: revokeIntentShape,
       annotations: { readOnlyHint: true, openWorldHint: true },

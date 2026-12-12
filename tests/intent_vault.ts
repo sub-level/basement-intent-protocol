@@ -458,7 +458,9 @@ describe("intent_vault — market-gated onchain intents", () => {
     expect(intent.lastSequence.toString()).to.equal("0");
     expect(intent.lastSourceUpdatedAt.toString()).to.equal("0");
     expect(intent.lastCountedTs.toString()).to.equal("0");
-    expect(intent.reserved).to.deep.equal(new Array(56).fill(0));
+    // Escrow mode is funding_mode 0, the first byte carved out of the former 56-byte reserve.
+    expect(intent.fundingMode).to.equal(0);
+    expect(intent.reserved).to.deep.equal(new Array(55).fill(0));
 
     const escrowAccount = await getAccount(provider.connection, escrow1Pda);
     expect(escrowAccount.amount.toString()).to.equal("100000000");

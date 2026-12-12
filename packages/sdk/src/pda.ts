@@ -10,6 +10,7 @@ export const INTENT_SEED = Buffer.from("intent");
 export const ESCROW_SEED = Buffer.from("escrow");
 export const PENDING_AUTHORITY_SEED = Buffer.from("pending_authority");
 export const PENDING_ATTESTER_SEED = Buffer.from("pending_attester");
+export const SPENDER_SEED = Buffer.from("spender");
 
 export function deriveProtocolConfigPda(
   programId: PublicKey = INTENT_VAULT_PROGRAM_ID
@@ -34,6 +35,21 @@ export function deriveEscrowPda(
 ): [PublicKey, number] {
   return PublicKey.findProgramAddressSync(
     [ESCROW_SEED, intent.toBuffer()],
+    programId
+  );
+}
+
+/**
+ * `OwnerSpenderV0` PDA: `["spender", owner, mint]`. The token delegate shared by all of `owner`'s
+ * delegated-mode intents on `mint`; the owner's token account approves it for `reserved_total`.
+ */
+export function deriveOwnerSpenderPda(
+  owner: PublicKey,
+  mint: PublicKey,
+  programId: PublicKey = INTENT_VAULT_PROGRAM_ID
+): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [SPENDER_SEED, owner.toBuffer(), mint.toBuffer()],
     programId
   );
 }

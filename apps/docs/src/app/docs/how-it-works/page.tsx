@@ -10,6 +10,16 @@ export default function HowItWorksPage() {
       title="How an intent works"
       lead="One intent is created Armed and ends when it is executed, revoked, or refunded after expiry, which closes its accounts. Every step below is an instruction in the intent_vault program, or the keeper that calls it."
     >
+      <Callout title="Two funding modes" tone="neutral">
+        <p>
+          The steps below describe escrow mode, where the tokens move into an escrow at create. In
+          keep-in-wallet (delegated) mode the tokens stay in the owner&apos;s wallet until the order
+          fires; the ticks, confirmations, and freshness rules are the same. See{" "}
+          <a href="#delegated">Keep-in-wallet mode</a> below and{" "}
+          <a href="/docs/funding-modes">funding modes</a>.
+        </p>
+      </Callout>
+
       <H2 id="lifecycle">The lifecycle</H2>
       <Steps>
         <Step title="Create and escrow">
@@ -97,6 +107,38 @@ export default function HowItWorksPage() {
         </Step>
       </Steps>
 
+      <H2 id="delegated">Keep-in-wallet mode</H2>
+      <ul>
+        <li>
+          <strong>Create.</strong> The owner signs <C>create_delegated_intent_v0</C>. Same checks as{" "}
+          <C>create_intent_v0</C>, plus the wallet must hold <C>max_spend_amount</C> now. No tokens
+          move: the owner&apos;s token account approves the owner&apos;s spender PDA (
+          <C>[&quot;spender&quot;, owner, mint]</C>) for the sum of <C>max_spend_amount</C> over all the
+          owner&apos;s open delegated orders on that mint.
+        </li>
+        <li>
+          <strong>Confirm.</strong> <C>record_tick_v1</C> works the same for both modes.
+        </li>
+        <li>
+          <strong>Execute.</strong> A keeper calls <C>execute_delegated_intent_v0</C>. If the wallet
+          still holds <C>spend_amount</C> and still approves the spender for it, the net amount and the
+          fees move straight from the wallet, signed by the spender PDA, and the intent closes (rent to
+          the owner). Otherwise it fails with <C>DelegatedFundsUnavailable</C> or{" "}
+          <C>DelegationMissing</C> and the intent stays Armed, so it can still fire after the owner
+          tops up or re-approves. Nothing is refunded, because nothing left the wallet.
+        </li>
+        <li>
+          <strong>Revoke.</strong> The owner signs <C>revoke_delegated_intent_v0</C>: the intent
+          closes, and the approval drops to what the owner&apos;s other open delegated orders on the
+          mint still reserve (cleared at 0), if the spender is still the delegate.
+        </li>
+        <li>
+          <strong>Expiry.</strong> Anyone can call <C>expire_delegated_intent_v0</C> after{" "}
+          <C>expires_at</C>, also while paused. It closes the intent (rent to the owner) and releases its
+          reservation; it cannot change the approval.
+        </li>
+      </ul>
+
       <H2 id="revoke">Revoke</H2>
       <p>
         While an intent is <C>Armed</C>, the owner can sign <C>revoke_intent_v0</C> at any time. The
@@ -138,11 +180,15 @@ export default function HowItWorksPage() {
       <H2 id="who-signs">Who signs what</H2>
       <ul>
         <li>
-          <strong>Owner</strong> signs <C>create_intent_v0</C> and <C>revoke_intent_v0</C>.
+          <strong>Owner</strong> signs <C>create_intent_v0</C>, <C>revoke_intent_v0</C>,{" "}
+          <C>create_delegated_intent_v0</C>, and <C>revoke_delegated_intent_v0</C>. The owner can be a
+          program-derived address, such as a Squads vault, which signs through its own program (see{" "}
+          <a href="/docs/funding-modes#smart-wallets">smart wallets</a>).
         </li>
         <li>
-          <strong>Keeper</strong> signs <C>record_tick_v1</C>, <C>execute_intent_v0</C>, and{" "}
-          <C>refund_expired_intent_v0</C>. Any key can act as keeper; the program does not keep a
+          <strong>Keeper</strong> signs <C>record_tick_v1</C>, <C>execute_intent_v0</C>,{" "}
+          <C>execute_delegated_intent_v0</C>, <C>refund_expired_intent_v0</C>, and{" "}
+          <C>expire_delegated_intent_v0</C>. Any key can act as keeper; the program does not keep a
           keeper list.
         </li>
         <li>

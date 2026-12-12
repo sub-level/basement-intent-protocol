@@ -75,7 +75,13 @@ export const createIntentShape = {
     .string()
     .optional()
     .describe("u64 intent id as a decimal string; seeds the intent PDA. Random when omitted"),
-  owner_token_account: pubkey("Owner token account that funds the escrow. Defaults to the owner's associated token account").optional(),
+  owner_token_account: pubkey("Owner token account that funds the order. Defaults to the owner's associated token account").optional(),
+  funding_mode: z
+    .enum(["escrow", "delegated"])
+    .optional()
+    .describe(
+      'Where the funds wait until the order fires. "escrow" (default): max_spend moves into the intent\'s escrow now. "delegated": the tokens stay in the owner\'s wallet, which approves the protocol\'s spender PDA; the order fails (and stays armed) while the wallet lacks the funds or another app has replaced the approval'
+    ),
 };
 
 export const getIntentShape = { intent: pubkey("Intent account (IntentV0 PDA) address") };

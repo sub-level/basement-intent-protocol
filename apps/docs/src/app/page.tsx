@@ -57,7 +57,7 @@ export default function OverviewPage() {
           What the program enforces, and what it does not protect against.
         </Card>
         <Card href="/developers/instructions" title="Program instructions">
-          All thirteen instructions with their accounts and args.
+          All seventeen instructions with their accounts and args.
         </Card>
         <Card href="/developers/sdk" title="SDK">
           Build <C>create_intent_v0</C> without Anchor, derive PDAs, sign attestations.

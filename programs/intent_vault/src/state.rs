@@ -21,7 +21,7 @@ pub enum TriggerCondition {
     PriceAtOrAbove,
 }
 
-/// `execute_intent_v0` and `revoke_intent_v0` close the intent account, so this program writes only
+/// Every settle, revoke and expiry instruction closes the intent account, so this program writes only
 /// `Armed`. `Executed` (1) and `Revoked` (2) stay in the enum so every stored byte value decodes.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug, InitSpace)]
 pub enum IntentStatus {
@@ -79,9 +79,41 @@ pub struct IntentV0 {
     /// until the first). The confirmation cooldown and the stale window are measured from it, so
     /// same-source hits (recorded, not counted) never move either clock.
     pub last_counted_ts: i64,
+    /// How the intent is funded: `FUNDING_MODE_ESCROW` (0: `max_spend_amount` sits in the
+    /// `["escrow", intent]` token account from create until settlement) or
+    /// `FUNDING_MODE_DELEGATED` (1: the tokens stay in the owner's token account, and the owner's
+    /// `OwnerSpenderV0` PDA is its approved delegate). Carved out of the first byte of `_reserved`,
+    /// so every intent created before this field existed reads 0 (escrow).
+    pub funding_mode: u8,
     /// Zeroed space for future fields. A new field must be carved out of this array (shrinking it
     /// by the field's size) so the account size and every existing offset stay the same.
-    pub _reserved: [u8; 56],
+    pub _reserved: [u8; 55],
+}
+
+/// The token delegate shared by all of one owner's delegated intents on one mint. PDA
+/// `["spender", owner, mint]`; the owner's token account approves it for `reserved_total`.
+///
+/// One spender per owner + mint, not per intent: an SPL / Token-2022 token account has a single
+/// delegate slot, so a per-intent delegate would let a second order silently replace the first
+/// order's approval.
+///
+/// This program signs as the spender only in `execute_delegated_intent_v0`, for an Armed delegated
+/// intent with this `owner` and `mint`, moving at most that intent's `spend_amount` (bounded by
+/// its `max_spend_amount`) to its fixed destination owner and fee accounts. A leftover allowance
+/// therefore lets the spender move funds only for the owner's remaining open delegated orders.
+#[account]
+#[derive(InitSpace)]
+pub struct OwnerSpenderV0 {
+    pub owner: Pubkey,
+    pub mint: Pubkey,
+    /// Sum of `max_spend_amount` over this owner's open (Armed) delegated intents on `mint`. Every
+    /// owner-signed delegated instruction sets the token approval to this amount.
+    pub reserved_total: u64,
+    /// Number of this owner's open (Armed) delegated intents on `mint`.
+    pub open_intents: u32,
+    pub bump: u8,
+    /// Zeroed space for future fields (carve new fields out of it; never grow the account).
+    pub _reserved: [u8; 32],
 }
 
 /// Two-step authority transfer: created by `propose_authority_v0`, consumed by
@@ -131,6 +163,18 @@ pub struct MarketAttestationV1 {
     /// Unix seconds when CoinGecko last updated the attested price (its `last_updated_at`, or the
     /// attester's fetch time when the endpoint has none). Must be <= `timestamp`.
     pub source_updated_at: i64,
+}
+
+#[macro_export]
+macro_rules! owner_spender_seeds {
+    ($spender:expr) => {
+        &[
+            $crate::constants::SPENDER_SEED,
+            $spender.owner.as_ref(),
+            $spender.mint.as_ref(),
+            &[$spender.bump],
+        ]
+    };
 }
 
 #[macro_export]
@@ -212,6 +256,30 @@ pub struct IntentExecutedV0 {
     pub protocol_fee: u64,
     pub keeper_fee: u64,
     pub refund_amount: u64,
+}
+
+/// Emitted by every delegated-mode instruction after it changes an `OwnerSpenderV0`:
+/// `create_delegated_intent_v0`, `execute_delegated_intent_v0`, `revoke_delegated_intent_v0` and
+/// `expire_delegated_intent_v0`. `approved_amount` is the delegated allowance the instruction set
+/// on the owner's token account (`None` when it did not change the approval).
+#[event]
+pub struct OwnerSpenderUpdatedV0 {
+    pub owner_spender: Pubkey,
+    pub owner: Pubkey,
+    pub mint: Pubkey,
+    pub reserved_total: u64,
+    pub open_intents: u32,
+    pub approved_amount: Option<u64>,
+}
+
+/// Emitted by `expire_delegated_intent_v0` (permissionless close of an expired delegated intent).
+#[event]
+pub struct DelegatedIntentExpiredV0 {
+    pub intent: Pubkey,
+    pub asset_id: String,
+    pub caller: Pubkey,
+    /// The intent's `max_spend_amount`, removed from its spender's `reserved_total`.
+    pub released_amount: u64,
 }
 
 /// Emitted by `refund_expired_intent_v0` (permissionless refund after expiry).

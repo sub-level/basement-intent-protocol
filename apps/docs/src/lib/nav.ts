@@ -17,6 +17,7 @@ export const NAV: NavGroup[] = [
     items: [
       { title: "Overview", href: "/" },
       { title: "How an intent works", href: "/docs/how-it-works" },
+      { title: "Funding modes", href: "/docs/funding-modes" },
       { title: "Guardrails", href: "/docs/guardrails" },
       { title: "Supported assets", href: "/docs/assets" },
       { title: "Fees", href: "/docs/fees" },

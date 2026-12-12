@@ -8,9 +8,12 @@ import {
 } from "@solana/spl-token";
 import { PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import {
+  buildCreateDelegatedIntentV0Instruction,
   buildCreateIntentV0Instruction,
+  buildRevokeDelegatedIntentV0Instruction,
   deriveEscrowPda,
   deriveIntentPda,
+  deriveOwnerSpenderPda,
 } from "@basement-protocol/sdk";
 import type { CreateIntentInput } from "../src/mcp/schemas";
 import { runTool } from "../src/mcp/server";
@@ -24,6 +27,7 @@ import {
   MockConnection,
   NOW_SECS,
   setIntent,
+  setOwnerSpender,
   setProtocolConfig,
   tokenAccountData,
 } from "./helpers";
@@ -126,6 +130,58 @@ describe("prepare_create_intent transaction", () => {
     expect(out.summary).to.contain("moves 300 tokens");
     expect(out.summary).to.contain("at or below $160");
     expect(out.summary).to.contain("protocol fee (50 bps) and keeper fee (25 bps)");
+  });
+
+  it("funding_mode delegated builds create_delegated_intent_v0 equal to the SDK encoding and reports the approval after it", async () => {
+    const spender = await setOwnerSpender(connection, deps, OWNER, USDC_MINT, 120_000_000n, 1); // 120 USDC already reserved
+    const out = await prepareCreateIntentTool(deps, { ...input, funding_mode: "delegated" });
+    const tx = decodeUnsigned(out.data.transaction_base64 as string);
+    expect(tx.instructions).to.have.length(1);
+    const expected = buildCreateDelegatedIntentV0Instruction(
+      OWNER,
+      "cg:nvidia-xstock",
+      {
+        intentId: 7n,
+        destinationOwner: DESTINATION_OWNER,
+        triggerCondition: "priceAtOrBelow",
+        targetPriceE8: 16_000_000_000n,
+        minPoolLiquidityUsdE2: 0n,
+        maxTop10HolderBps: 10_000,
+        rejectMintAuthority: false,
+        rejectFreezeAuthority: false,
+        minSpendAmount: 250_000_000n,
+        maxSpendAmount: 300_000_000n,
+        requiredConfirmations: 2,
+        confirmationCooldownSecs: 15n,
+        expiresAt: BigInt(NOW_SECS + 86_400),
+      },
+      { escrowMint: USDC_MINT, programId: deps.program.programId, tokenProgram: TOKEN_PROGRAM_ID }
+    );
+    expect(tx.instructions[0].data.toString("hex")).to.equal(expected.instruction.data.toString("hex"));
+    expect(keyFlags(tx.instructions[0].keys)).to.deep.equal(keyFlags(expected.instruction.keys));
+    expect(expected.ownerSpender.toBase58()).to.equal(spender.toBase58());
+    expect(out.data.funding_mode).to.equal("delegated");
+    expect(out.data.escrow_token_account).to.equal(null);
+    expect(out.data.owner_spender).to.equal(spender.toBase58());
+    // 120 USDC reserved by the other order + this order's 300 USDC.
+    expect(out.data.approved_amount_after).to.equal("420000000");
+    expect(out.summary).to.contain("Unsigned create_delegated_intent_v0 transaction");
+    expect(out.summary).to.contain(`no tokens move now. It approves the owner's spender ${spender.toBase58()}`);
+    expect(out.summary).to.contain("for 420 tokens");
+    expect(out.summary).to.contain("(this order's 300 plus 120 reserved by the owner's other open delegated orders)");
+
+    // Without a spender yet, the approval is this order alone; the escrow default is unchanged.
+    connection.accounts.delete(spender.toBase58());
+    const first = await prepareCreateIntentTool(deps, { ...input, funding_mode: "delegated" });
+    expect(first.data.approved_amount_after).to.equal("300000000");
+    const escrowDefault = await prepareCreateIntentTool(deps, input);
+    expect(escrowDefault.data.funding_mode).to.equal("escrow");
+    expect(escrowDefault.data.owner_spender).to.equal(null);
+
+    // Same balance rule: the wallet must hold max_spend at create.
+    expect(
+      await refusal(prepareCreateIntentTool(deps, { ...input, funding_mode: "delegated", min_spend: "1", max_spend: "500.000001" }))
+    ).to.equal("InsufficientOwnerBalance");
   });
 
   it("uses Token-2022, the mint's real decimals, sol: default guards, and a generated intent_id", async () => {
@@ -266,6 +322,49 @@ describe("prepare_revoke_intent transaction", () => {
     expect(tx.instructions[0].data.toString("hex")).to.equal("01"); // CreateIdempotent
     expect(keyFlags(tx.instructions[1].keys)).to.deep.equal(expectedRevokeKeys());
     expect(out.data.creates_owner_token_account).to.equal(true);
+  });
+
+  it("picks revoke_delegated_intent_v0 for a delegated intent and reports the approval left for the owner's other orders", async () => {
+    const delegated = await setIntent(connection, deps, {
+      owner: OWNER,
+      intentId: 8n,
+      escrowMint: USDC_MINT,
+      destinationOwner: DESTINATION_OWNER,
+      assetId: "cg:nvidia-xstock",
+      maxSpendAmount: 300_000_000n,
+      fundingMode: 1,
+    });
+    expect(await refusal(prepareRevokeIntentTool(deps, { intent: delegated.toBase58() }))).to.equal("OwnerSpenderNotFound");
+    const spender = await setOwnerSpender(connection, deps, OWNER, USDC_MINT, 350_000_000n, 2);
+    connection.set(ownerAta, TOKEN_PROGRAM_ID, tokenAccountData(USDC_MINT, OWNER, 500_000_000n));
+    const out = await prepareRevokeIntentTool(deps, { intent: delegated.toBase58(), owner: OWNER.toBase58() });
+    const tx = decodeUnsigned(out.data.transaction_base64 as string);
+    expect(tx.instructions).to.have.length(1);
+    const expected = buildRevokeDelegatedIntentV0Instruction(OWNER, delegated, {
+      escrowMint: USDC_MINT,
+      programId: deps.program.programId,
+      tokenProgram: TOKEN_PROGRAM_ID,
+    });
+    expect(tx.instructions[0].data.toString("hex")).to.equal(
+      createHash("sha256").update("global:revoke_delegated_intent_v0").digest().subarray(0, 8).toString("hex")
+    );
+    expect(tx.instructions[0].data.toString("hex")).to.equal(expected.data.toString("hex"));
+    expect(keyFlags(tx.instructions[0].keys)).to.deep.equal(keyFlags(expected.keys));
+    expect(out.data.funding_mode).to.equal("delegated");
+    expect(out.data.escrow_token_account).to.equal(null);
+    expect(out.data.owner_spender).to.equal(spender.toBase58());
+    expect(out.data.approved_amount_after).to.equal("50000000");
+    expect(out.data.refund_amount).to.equal("0");
+    expect(out.summary).to.contain("Unsigned revoke_delegated_intent_v0 transaction");
+    expect(out.summary).to.contain("to 50 tokens still reserved by the owner's other open delegated orders, when that spender is the current delegate.");
+    expect(deriveOwnerSpenderPda(OWNER, USDC_MINT, deps.program.programId)[0].toBase58()).to.equal(spender.toBase58());
+
+    // The escrow intent of the same owner still gets revoke_intent_v0.
+    const escrowOut = await prepareRevokeIntentTool(deps, { intent: intent.toBase58() });
+    expect(escrowOut.data.funding_mode).to.equal("escrow");
+    expect(keyFlags(decodeUnsigned(escrowOut.data.transaction_base64 as string).instructions[0].keys)).to.deep.equal(
+      expectedRevokeKeys()
+    );
   });
 
   it("refuses IntentNotFound, IntentOwnerMismatch, and OwnerTokenAccountNotFound", async () => {

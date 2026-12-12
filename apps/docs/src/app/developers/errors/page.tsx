@@ -5,7 +5,7 @@ export const metadata: Metadata = { title: "Error codes" };
 
 /** Code, name, and when it fires. Codes from target/idl/intent_vault.json; conditions from the handlers. */
 const ERRORS: readonly (readonly [number, string, string])[] = [
-  [6000, "ProtocolPaused", "create_intent_v0, record_tick_v1, or execute_intent_v0 while paused is true (revoke and refund_expired_intent_v0 are never blocked)"],
+  [6000, "ProtocolPaused", "create_intent_v0, create_delegated_intent_v0, record_tick_v1, execute_intent_v0, or execute_delegated_intent_v0 while paused is true (revoke, revoke_delegated, refund_expired_intent_v0, and expire_delegated_intent_v0 are never blocked)"],
   [6001, "FeeTooHigh", "initialize or update with protocol_fee_bps above 100 or keeper_fee_bps above 50"],
   [6002, "InvalidAttestationAge", "initialize or update with max_attestation_age_secs at or below 0, or above 60"],
   [6003, "ZeroTargetPrice", "create with target_price_e8 = 0"],
@@ -31,7 +31,7 @@ const ERRORS: readonly (readonly [number, string, string])[] = [
   [6023, "AttestationPayloadMismatch", "record_tick when the signed message is not 157 bytes or differs from the message the program rebuilds"],
   [6024, "InsufficientConfirmations", "execute before confirmations reach required_confirmations"],
   [6025, "ExceedsMaxSpend", "execute with spend_amount above max_spend_amount"],
-  [6026, "MathOverflow", "Any checked arithmetic or narrowing fails, for example fee math, a refund when the escrow holds less than spend_amount, or an attester rotation eta past the i64 range"],
+  [6026, "MathOverflow", "Any checked arithmetic or narrowing fails, for example fee math, a refund when the escrow holds less than spend_amount, an attester rotation eta past the i64 range, or an owner spender's reserved_total / open_intents overflowing or underflowing"],
   [6027, "InvalidPubkey", "initialize with an all-zero treasury_token_owner or attester; update with an all-zero treasury_token_owner; create with an all-zero destination_owner; propose_authority_v0 with an all-zero new_authority; propose_attester_v0 with an all-zero new_attester"],
   [6028, "InvalidSpendBounds", "create with min_spend_amount = 0 or above max_spend_amount"],
   [6029, "BelowMinSpend", "execute with spend_amount below min_spend_amount"],
@@ -52,10 +52,14 @@ const ERRORS: readonly (readonly [number, string, string])[] = [
   [6044, "UnauthorizedAuthority", "update_protocol_v0, propose_authority_v0, cancel_authority_transfer_v0, propose_attester_v0, or cancel_attester_v0 signed by a key that is not protocol_config.authority"],
   [6045, "UnauthorizedPendingAuthority", "accept_authority_v0 signed by a key that is not pending_authority.new_authority"],
   [6046, "InvalidSourceTimestamp", "record_tick with source_updated_at after timestamp"],
-  [6047, "IntentNotExpired", "refund_expired_intent_v0 before the cluster time reaches expires_at"],
+  [6047, "IntentNotExpired", "refund_expired_intent_v0 or expire_delegated_intent_v0 before the cluster time reaches expires_at"],
   [6048, "UnsupportedMintExtension", "create with a Token-2022 escrow mint whose extension data cannot be parsed"],
   [6049, "AttesterRotationNotReady", "apply_attester_v0 before the cluster time reaches pending_attester.eta"],
   [6050, "AttesterIsAuthority", "propose_attester_v0 with new_attester equal to protocol_config.authority; apply_attester_v0 when the pending key equals the current authority"],
+  [6051, "WrongFundingMode", "an escrow-mode instruction (execute_intent_v0, revoke_intent_v0, refund_expired_intent_v0) on an intent whose funding_mode is not 0, or a delegated instruction (execute_, revoke_, expire_delegated_intent_v0) on an intent whose funding_mode is not 1. An escrow instruction on a delegated intent usually fails earlier with Anchor's AccountNotInitialized (3012), because the intent has no escrow token account"],
+  [6052, "InsufficientOwnerBalance", "create_delegated_intent_v0 when the owner's token account holds less than max_spend_amount"],
+  [6053, "DelegationMissing", "execute_delegated_intent_v0 when the owner's token account does not name the owner spender PDA as its delegate, or its delegated_amount is below spend_amount. The intent stays Armed"],
+  [6054, "DelegatedFundsUnavailable", "execute_delegated_intent_v0 when the owner's token account balance is below spend_amount. The intent stays Armed"],
 ];
 
 export default function ErrorsPage() {
@@ -74,8 +78,8 @@ export default function ErrorsPage() {
       <H2 id="order">Order matters</H2>
       <p>
         Each handler returns the first check that fails. In <C>create_intent_v0</C>, the escrow mint
-        extension check runs first, and field checks run before asset id validation, so an intent with both a zero target price and a bad asset id fails
-        with <C>ZeroTargetPrice</C>. The order for <C>record_tick_v1</C> is on the{" "}
+        extension check runs first (after the pause check), and field checks run before asset id validation, so an intent with both a zero target price and a bad asset id fails
+        with <C>ZeroTargetPrice</C>. <C>create_delegated_intent_v0</C> runs the same checks in the same order, then <C>InsufficientOwnerBalance</C>. <C>execute_delegated_intent_v0</C> runs the <C>execute_intent_v0</C> checks first, then <C>DelegationMissing</C> (delegate, then allowance), then <C>DelegatedFundsUnavailable</C>. The order for <C>record_tick_v1</C> is on the{" "}
         <a href="/docs/guardrails#tick">guardrails</a> page.
       </p>
 

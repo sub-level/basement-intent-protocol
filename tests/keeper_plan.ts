@@ -1,6 +1,13 @@
 import { expect } from "chai";
 
-import { confirmationsAfterHit, planKeeperStep, TickRunState } from "../packages/keeper/src";
+import { Keypair } from "@solana/web3.js";
+
+import {
+  confirmationsAfterHit,
+  delegatedFundingProblem,
+  planKeeperStep,
+  TickRunState,
+} from "../packages/keeper/src";
 
 // Pure keeper decisions; no validator needed. Expected values follow `record_tick_v1` /
 // `execute_intent_v0`: cooldown 10 s, stale window max(10 * 10, 60) = 100 s, max age 30 s.
@@ -91,6 +98,44 @@ describe("keeper step plan", () => {
     it("starts a run at 1 with no run in progress; an unchanged source after a miss stays at 0", () => {
       expect(confirmationsAfterHit(run({ confirmations: 0, lastSequence: 3n }), 4n, 1_050, 1_050)).to.equal(1);
       expect(confirmationsAfterHit(run({ confirmations: 0, lastSequence: 3n }), 4n, 1_000, 1_050)).to.equal(0);
+    });
+  });
+
+  describe("delegatedFundingProblem", () => {
+    // Mirrors execute_delegated_intent_v0's checks, in its order: delegate, allowance, balance.
+    const spender = Keypair.generate().publicKey;
+    const otherApp = Keypair.generate().publicKey;
+    const account = (amount: bigint, delegate: typeof spender | null, delegatedAmount: bigint) => ({
+      amount,
+      delegate,
+      delegatedAmount,
+    });
+
+    it("is null when the spender is approved for the spend and the balance covers it (boundaries included)", () => {
+      expect(delegatedFundingProblem(account(100n, spender, 100n), spender, 100n)).to.equal(null);
+      expect(delegatedFundingProblem(account(500n, spender, 900n), spender, 100n)).to.equal(null);
+    });
+
+    it("names the program error the execute would hit", () => {
+      expect(delegatedFundingProblem(null, spender, 100n)).to.equal(
+        "the owner's token account does not exist (DelegationMissing)"
+      );
+      expect(delegatedFundingProblem(account(100n, null, 0n), spender, 100n)).to.equal(
+        "the owner's token account no longer approves the owner spender (DelegationMissing)"
+      );
+      expect(delegatedFundingProblem(account(100n, otherApp, 100n), spender, 100n)).to.equal(
+        "the owner's token account no longer approves the owner spender (DelegationMissing)"
+      );
+      expect(delegatedFundingProblem(account(100n, spender, 99n), spender, 100n)).to.equal(
+        "the approval covers 99 of 100 base units (DelegationMissing)"
+      );
+      expect(delegatedFundingProblem(account(99n, spender, 100n), spender, 100n)).to.equal(
+        "the owner's token account holds 99 of 100 base units (DelegatedFundsUnavailable)"
+      );
+      // Both short: the approval is checked first, like the program.
+      expect(delegatedFundingProblem(account(1n, spender, 2n), spender, 100n)).to.equal(
+        "the approval covers 2 of 100 base units (DelegationMissing)"
+      );
     });
   });
 });

@@ -103,8 +103,14 @@ npx tsx packages/attester/src/cli.ts cg:pax-gold
           ],
           [
             <C key="n">KeeperStepResult</C>,
-            "{ intentPubkey, assetId?, action (skipped, tick_recorded, miss_recorded, executed, refunded, failed), reason, txSignature?, snapshot? }",
+            "{ intentPubkey, assetId?, action (skipped, tick_recorded, miss_recorded, executed, refunded, expired, underfunded, failed), reason, txSignature?, snapshot? }",
           ],
+          [
+            <C key="n">delegatedFundingProblem(account, ownerSpender, spendAmount)</C>,
+            "Mirrors execute_delegated_intent_v0's funding checks on the owner's token account: why spendAmount cannot be pulled now (missing account, another delegate, allowance too low, balance too low), or null",
+          ],
+          [<C key="n">DELEGATED_FUNDING_ERRORS</C>, "[\"DelegatedFundsUnavailable\", \"DelegationMissing\"]"],
+          [<C key="n">UNDERFUNDED_REASON_PREFIX</C>, "\"underfunded / approval missing\""],
         ]}
       />
       <p>One step of <C>evaluateAndStepIntent</C>:</p>
@@ -113,8 +119,9 @@ npx tsx packages/attester/src/cli.ts cg:pax-gold
         <li>Fail if the stored <C>asset_id_hash</C> is not <C>sha256(asset_id)</C>.</li>
         <li>
           If the intent has expired (by the keeper&apos;s clock), call <C>refund_expired_intent_v0</C>{" "}
-          to return the escrow and rent to the owner (<C>action: &quot;refunded&quot;</C>). CoinGecko is
-          not called.
+          to return the escrow and rent to the owner (<C>action: &quot;refunded&quot;</C>). For a
+          delegated intent, call <C>expire_delegated_intent_v0</C> instead, which closes it and releases
+          its reservation (<C>action: &quot;expired&quot;</C>). CoinGecko is not called.
         </li>
         <li>
           Fetch a snapshot for the intent&apos;s asset id, also when the run is already complete, and
@@ -144,6 +151,18 @@ npx tsx packages/attester/src/cli.ts cg:pax-gold
           </ul>
         </li>
         <li>
+          Delegated intents only: before signing, read the owner&apos;s associated token account and
+          check it with <C>delegatedFundingProblem</C> for <C>max_spend_amount</C>. If there is a
+          problem and the plan is to execute, or the run is already complete, return{" "}
+          <C>action: &quot;underfunded&quot;</C> with a reason starting{" "}
+          <C>underfunded / approval missing</C>, without signing or sending anything. If the run is
+          not complete yet, the tick is still recorded (without execute), so the run keeps building and
+          the order can fire as soon as the owner tops up or re-approves. The intent stays Armed and is
+          stepped again on every scan until it expires, at most one report per scan. If execute still
+          fails with <C>DelegatedFundsUnavailable</C> or <C>DelegationMissing</C> (the funds moved
+          after the check), the step also returns <C>underfunded</C>.
+        </li>
+        <li>
           To record, take the next sequence, sign, and send one transaction:{" "}
           <C>[Ed25519 verify, record_tick_v1]</C>. When <C>confirmationsAfterHit</C> says the run is
           complete after the tick, <C>execute_intent_v0</C> is appended:{" "}
@@ -158,7 +177,9 @@ npx tsx packages/attester/src/cli.ts cg:pax-gold
           Execute is called with <C>spend_amount = max_spend_amount</C>, using associated token
           accounts for destination, owner, treasury, and keeper. The program accepts any spend from{" "}
           <C>min_spend_amount</C> to <C>max_spend_amount</C> and refunds the rest of the escrow to the
-          owner.
+          owner. For a delegated intent the keeper sends <C>execute_delegated_intent_v0</C> (with the
+          owner spender PDA) in the same places, and the amount comes from the owner&apos;s associated
+          token account.
         </li>
       </ol>
       <Code

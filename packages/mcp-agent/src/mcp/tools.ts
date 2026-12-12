@@ -14,7 +14,11 @@ import {
   COIN_ASSET_NEUTRAL_GUARDS,
   deriveEscrowPda,
   deriveIntentPda,
+  deriveOwnerSpenderPda,
   deriveProtocolConfigPda,
+  FUNDING_MODE_DELEGATED,
+  FundingMode,
+  fundingModeName,
   hashAssetId,
   MAX_ASSET_ID_LEN,
   parseAssetId,
@@ -246,6 +250,7 @@ export interface ValidatedCreateIntent {
   requiredConfirmations: number;
   confirmationCooldownSecs: bigint;
   expiresAt: bigint;
+  fundingMode: FundingMode;
 }
 
 /** Compares two plain decimal strings exactly. */
@@ -390,6 +395,7 @@ export function validateCreateIntentInput(input: CreateIntentInput, nowSecs: num
     requiredConfirmations: input.required_confirmations,
     confirmationCooldownSecs: BigInt(input.confirmation_cooldown_secs),
     expiresAt,
+    fundingMode: input.funding_mode ?? "escrow",
   };
 }
 
@@ -403,7 +409,10 @@ export async function prepareCreateIntentTool(deps: ToolDeps, input: CreateInten
     throw new ToolRefusal("ProtocolConfigNotFound", `protocol config ${protocolConfigPda.toBase58()} is not initialized on ${deps.cluster}`);
   }
   if (config.paused) {
-    throw new ToolRefusal("ProtocolPaused", "the protocol is paused; create_intent_v0 would fail");
+    throw new ToolRefusal(
+      "ProtocolPaused",
+      `the protocol is paused; ${v.fundingMode === "delegated" ? "create_delegated_intent_v0" : "create_intent_v0"} would fail`
+    );
   }
 
   const tokenProgram = await tokenProgramForMint(connection, v.escrowMint);
@@ -433,7 +442,7 @@ export async function prepareCreateIntentTool(deps: ToolDeps, input: CreateInten
   if (ownerBalance < maxSpendAmount) {
     throw new ToolRefusal(
       "InsufficientOwnerBalance",
-      `owner token account holds ${formatScaled(ownerBalance, mint.decimals)}, max_spend escrows ${formatScaled(maxSpendAmount, mint.decimals)}`
+      `owner token account holds ${formatScaled(ownerBalance, mint.decimals)}, max_spend ${v.fundingMode === "delegated" ? "needs" : "escrows"} ${formatScaled(maxSpendAmount, mint.decimals)}`
     );
   }
 
@@ -444,31 +453,36 @@ export async function prepareCreateIntentTool(deps: ToolDeps, input: CreateInten
     throw new ToolRefusal("IntentIdInUse", `intent ${intent.toBase58()} already exists for intent_id ${intentId}`);
   }
   const [escrowTokenAccount] = deriveEscrowPda(intent, program.programId);
+  const [ownerSpender] = deriveOwnerSpenderPda(v.owner, v.escrowMint, program.programId);
+  const delegated = v.fundingMode === "delegated";
 
-  const tx = await program.methods
-    .createIntentV0({
-      intentId: new BN(intentId.toString()),
-      destinationOwner: v.destinationOwner,
-      assetId: v.asset.assetId,
-      triggerCondition: v.triggerCondition === "priceAtOrBelow" ? { priceAtOrBelow: {} } : { priceAtOrAbove: {} },
-      targetPriceE8: new BN(v.targetPriceE8.toString()),
-      minPoolLiquidityUsdE2: new BN(v.minPoolLiquidityUsdE2.toString()),
-      maxTop10HolderBps: v.maxTop10HolderBps,
-      rejectMintAuthority: v.rejectMintAuthority,
-      rejectFreezeAuthority: v.rejectFreezeAuthority,
-      minSpendAmount: new BN(minSpendAmount.toString()),
-      maxSpendAmount: new BN(maxSpendAmount.toString()),
-      requiredConfirmations: v.requiredConfirmations,
-      confirmationCooldownSecs: new BN(v.confirmationCooldownSecs.toString()),
-      expiresAt: new BN(v.expiresAt.toString()),
-    })
-    .accounts({
-      owner: v.owner,
-      escrowMint: v.escrowMint,
-      ownerTokenAccount,
-      tokenProgram,
-    })
-    .transaction();
+  const createArgs = {
+    intentId: new BN(intentId.toString()),
+    destinationOwner: v.destinationOwner,
+    assetId: v.asset.assetId,
+    triggerCondition: v.triggerCondition === "priceAtOrBelow" ? { priceAtOrBelow: {} } : { priceAtOrAbove: {} },
+    targetPriceE8: new BN(v.targetPriceE8.toString()),
+    minPoolLiquidityUsdE2: new BN(v.minPoolLiquidityUsdE2.toString()),
+    maxTop10HolderBps: v.maxTop10HolderBps,
+    rejectMintAuthority: v.rejectMintAuthority,
+    rejectFreezeAuthority: v.rejectFreezeAuthority,
+    minSpendAmount: new BN(minSpendAmount.toString()),
+    maxSpendAmount: new BN(maxSpendAmount.toString()),
+    requiredConfirmations: v.requiredConfirmations,
+    confirmationCooldownSecs: new BN(v.confirmationCooldownSecs.toString()),
+    expiresAt: new BN(v.expiresAt.toString()),
+  };
+  const createAccounts = { owner: v.owner, escrowMint: v.escrowMint, ownerTokenAccount, tokenProgram };
+  // Delegated: the approval after this create covers every open delegated order on this mint.
+  let reservedBefore = 0n;
+  if (delegated) {
+    const books = await program.account.ownerSpenderV0.fetchNullable(ownerSpender);
+    reservedBefore = books ? BigInt(books.reservedTotal.toString()) : 0n;
+  }
+  const approvalAfter = reservedBefore + maxSpendAmount;
+  const tx = delegated
+    ? await program.methods.createDelegatedIntentV0(createArgs).accounts(createAccounts).transaction()
+    : await program.methods.createIntentV0(createArgs).accounts(createAccounts).transaction();
 
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
   tx.feePayer = v.owner;
@@ -481,13 +495,21 @@ export async function prepareCreateIntentTool(deps: ToolDeps, input: CreateInten
       ? "Guards are neutral (cg: asset)."
       : `Guards: pool liquidity at least $${formatScaled(v.minPoolLiquidityUsdE2, 2)}, top 10 holders at most ${formatScaled(BigInt(v.maxTop10HolderBps), 2)}%, ` +
         `${v.rejectMintAuthority ? "reject" : "allow"} live mint authority, ${v.rejectFreezeAuthority ? "reject" : "allow"} live freeze authority.`;
+  const fundingText = delegated
+    ? `Funding mode delegated: no tokens move now. It approves the owner's spender ${ownerSpender.toBase58()} on ${ownerTokenAccount.toBase58()} for ${formatScaled(approvalAfter, d)} tokens of mint ${v.escrowMint.toBase58()} ` +
+      `(this order's ${formatScaled(maxSpendAmount, d)} plus ${formatScaled(reservedBefore, d)} reserved by the owner's other open delegated orders), replacing any other approval on that token account, ` +
+      `and arms intent ${intent.toBase58()} (intent_id ${intentId}). The order can only fire while that wallet still holds the funds and approves the spender. `
+    : `It moves ${formatScaled(maxSpendAmount, d)} tokens of mint ${v.escrowMint.toBase58()} from ${ownerTokenAccount.toBase58()} into escrow ${escrowTokenAccount.toBase58()} ` +
+      `and arms intent ${intent.toBase58()} (intent_id ${intentId}). `;
+  const settleText = delegated
+    ? "both fixed on the intent at creation, pulling exactly that amount from the owner's wallet."
+    : "both fixed on the intent at creation, and refund the rest to the owner.";
   const summary =
-    `Unsigned create_intent_v0 transaction on ${deps.cluster}. The owner ${v.owner.toBase58()} signs and pays fees and rent. ` +
-    `It moves ${formatScaled(maxSpendAmount, d)} tokens of mint ${v.escrowMint.toBase58()} from ${ownerTokenAccount.toBase58()} into escrow ${escrowTokenAccount.toBase58()} ` +
-    `and arms intent ${intent.toBase58()} (intent_id ${intentId}). ` +
+    `Unsigned ${delegated ? "create_delegated_intent_v0" : "create_intent_v0"} transaction on ${deps.cluster}. The owner ${v.owner.toBase58()} signs and pays fees and rent. ` +
+    fundingText +
     `When CoinGecko reports ${v.asset.assetId} ${conditionText} $${formatScaled(v.targetPriceE8, 8)} for ${v.requiredConfirmations} confirmation(s) at least ${v.confirmationCooldownSecs}s apart, ` +
     `before ${isoFromUnix(v.expiresAt)}, a keeper may settle between ${formatScaled(minSpendAmount, d)} and ${formatScaled(maxSpendAmount, d)} tokens to ${v.destinationOwner.toBase58()}'s token account, ` +
-    `minus the protocol fee (${config.protocolFeeBps} bps) and keeper fee (${config.keeperFeeBps} bps), both fixed on the intent at creation, and refund the rest to the owner. ${guardsText} ` +
+    `minus the protocol fee (${config.protocolFeeBps} bps) and keeper fee (${config.keeperFeeBps} bps), ${settleText} ${guardsText} ` +
     "The owner can revoke while it is armed with prepare_revoke_intent.";
 
   return {
@@ -503,7 +525,10 @@ export async function prepareCreateIntentTool(deps: ToolDeps, input: CreateInten
       last_valid_block_height: lastValidBlockHeight,
       intent: intent.toBase58(),
       intent_id: intentId.toString(),
-      escrow_token_account: escrowTokenAccount.toBase58(),
+      funding_mode: v.fundingMode,
+      escrow_token_account: delegated ? null : escrowTokenAccount.toBase58(),
+      owner_spender: delegated ? ownerSpender.toBase58() : null,
+      approved_amount_after: delegated ? approvalAfter.toString() : null,
       owner_token_account: ownerTokenAccount.toBase58(),
       token_program: tokenProgram.toBase58(),
       mint_decimals: d,
@@ -534,6 +559,7 @@ export async function prepareCreateIntentTool(deps: ToolDeps, input: CreateInten
 /** JSON view of a decoded `IntentV0`, with Rust field names and u64/i64 values as strings. */
 export function formatIntent(address: PublicKey, intent: IntentV0Account, programId: PublicKey): Record<string, unknown> {
   const [escrowTokenAccount] = deriveEscrowPda(address, programId);
+  const fundingMode = fundingModeName(intent.fundingMode);
   const targetPriceE8 = BigInt(intent.targetPriceE8.toString());
   const expiresAt = BigInt(intent.expiresAt.toString());
   return {
@@ -541,7 +567,12 @@ export function formatIntent(address: PublicKey, intent: IntentV0Account, progra
     owner: intent.owner.toBase58(),
     intent_id: intent.intentId.toString(),
     escrow_mint: intent.escrowMint.toBase58(),
-    escrow_token_account: escrowTokenAccount.toBase58(),
+    funding_mode: fundingMode,
+    // Escrow mode holds the funds in this PDA; delegated mode leaves them in the owner's wallet,
+    // approved to the owner's spender PDA.
+    escrow_token_account: fundingMode === "escrow" ? escrowTokenAccount.toBase58() : null,
+    owner_spender:
+      fundingMode === "delegated" ? deriveOwnerSpenderPda(intent.owner, intent.escrowMint, programId)[0].toBase58() : null,
     destination_owner: intent.destinationOwner.toBase58(),
     asset_id: intent.assetId,
     asset_id_hash_hex: Buffer.from(intent.assetIdHash).toString("hex"),
@@ -594,7 +625,7 @@ export async function getIntentTool(deps: ToolDeps, input: GetIntentInput): Prom
   const data = formatIntent(address, intent, deps.program.programId);
   return {
     summary:
-      `Intent ${address.toBase58()} is ${data.status}: ${data.trigger_condition} $${data.target_price_usd} on ${intent.assetId}, ` +
+      `Intent ${address.toBase58()} (${data.funding_mode} funding) is ${data.status}: ${data.trigger_condition} $${data.target_price_usd} on ${intent.assetId}, ` +
       `${intent.confirmations}/${intent.requiredConfirmations} confirmations, expires ${data.expires_at_iso}.`,
     data: { cluster: deps.cluster, ...data },
   };
@@ -615,7 +646,9 @@ export async function listIntentsTool(deps: ToolDeps, input: ListIntentsInput): 
     });
   const byStatus = new Map<string, number>();
   for (const i of intents) byStatus.set(i.status as string, (byStatus.get(i.status as string) ?? 0) + 1);
-  const statusText = [...byStatus].map(([status, n]) => `${n} ${status}`).join(", ");
+  const byMode = new Map<string, number>();
+  for (const i of intents) byMode.set(i.funding_mode as string, (byMode.get(i.funding_mode as string) ?? 0) + 1);
+  const statusText = [...byStatus, ...byMode].map(([label, n]) => `${n} ${label}`).join(", ");
   return {
     summary:
       `${owner.toBase58()} has ${intents.length} intent account(s) on ${deps.cluster}${statusText ? ` (${statusText})` : ""}. ` +
@@ -648,12 +681,23 @@ export async function prepareRevokeIntentTool(deps: ToolDeps, input: RevokeInten
 
   const tokenProgram = await tokenProgramForMint(connection, intent.escrowMint);
   const mint = await getMint(connection, intent.escrowMint, undefined, tokenProgram);
+  const delegated = intent.fundingMode === FUNDING_MODE_DELEGATED;
   const [escrowTokenAccount] = deriveEscrowPda(address, program.programId);
-  let escrowBalance: bigint;
-  try {
-    escrowBalance = (await getAccount(connection, escrowTokenAccount, undefined, tokenProgram)).amount;
-  } catch {
-    throw new ToolRefusal("EscrowTokenAccountNotFound", `escrow ${escrowTokenAccount.toBase58()} does not exist`);
+  const [ownerSpender] = deriveOwnerSpenderPda(intent.owner, intent.escrowMint, program.programId);
+  let escrowBalance = 0n;
+  let reservedAfter = 0n;
+  if (delegated) {
+    const books = await program.account.ownerSpenderV0.fetchNullable(ownerSpender);
+    if (!books) {
+      throw new ToolRefusal("OwnerSpenderNotFound", `owner spender ${ownerSpender.toBase58()} does not exist`);
+    }
+    reservedAfter = BigInt(books.reservedTotal.toString()) - BigInt(intent.maxSpendAmount.toString());
+  } else {
+    try {
+      escrowBalance = (await getAccount(connection, escrowTokenAccount, undefined, tokenProgram)).amount;
+    } catch {
+      throw new ToolRefusal("EscrowTokenAccountNotFound", `escrow ${escrowTokenAccount.toBase58()} does not exist`);
+    }
   }
 
   const ownerTokenAccount =
@@ -680,16 +724,28 @@ export async function prepareRevokeIntentTool(deps: ToolDeps, input: RevokeInten
 
   // `owner` (relation) and `intent` (PDA seeded by its own stored `intent_id`) are resolvable in
   // the IDL but cannot be resolved without the intent address, so they are passed explicitly.
-  const revokeIx = await program.methods
-    .revokeIntentV0()
-    .accountsPartial({
-      owner: intent.owner,
-      intent: address,
-      escrowMint: intent.escrowMint,
-      ownerTokenAccount,
-      tokenProgram,
-    })
-    .instruction();
+  const revokeIx = delegated
+    ? await program.methods
+        .revokeDelegatedIntentV0()
+        .accountsPartial({
+          owner: intent.owner,
+          intent: address,
+          ownerSpender,
+          escrowMint: intent.escrowMint,
+          ownerTokenAccount,
+          tokenProgram,
+        })
+        .instruction()
+    : await program.methods
+        .revokeIntentV0()
+        .accountsPartial({
+          owner: intent.owner,
+          intent: address,
+          escrowMint: intent.escrowMint,
+          ownerTokenAccount,
+          tokenProgram,
+        })
+        .instruction();
   tx.add(revokeIx);
 
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
@@ -697,10 +753,13 @@ export async function prepareRevokeIntentTool(deps: ToolDeps, input: RevokeInten
   tx.recentBlockhash = blockhash;
 
   const summary =
-    `Unsigned revoke_intent_v0 transaction on ${deps.cluster}. The owner ${intent.owner.toBase58()} signs and pays fees. ` +
+    `Unsigned ${delegated ? "revoke_delegated_intent_v0" : "revoke_intent_v0"} transaction on ${deps.cluster}. The owner ${intent.owner.toBase58()} signs and pays fees. ` +
     (createsOwnerTokenAccount ? `It first creates the owner's token account ${ownerTokenAccount.toBase58()}. ` : "") +
-    `It refunds ${formatScaled(escrowBalance, mint.decimals)} tokens of mint ${intent.escrowMint.toBase58()} from escrow ${escrowTokenAccount.toBase58()} ` +
-    `to ${ownerTokenAccount.toBase58()}, then closes the escrow and intent ${address.toBase58()} and returns their rent to the owner.`;
+    (delegated
+      ? `No tokens move (they never left the wallet). It closes intent ${address.toBase58()}, returns its rent to the owner, and sets the approval of spender ${ownerSpender.toBase58()} on ${ownerTokenAccount.toBase58()} ` +
+        `to ${formatScaled(reservedAfter, mint.decimals)} tokens still reserved by the owner's other open delegated orders${reservedAfter === 0n ? " (clears the approval)" : ""}, when that spender is the current delegate.`
+      : `It refunds ${formatScaled(escrowBalance, mint.decimals)} tokens of mint ${intent.escrowMint.toBase58()} from escrow ${escrowTokenAccount.toBase58()} ` +
+        `to ${ownerTokenAccount.toBase58()}, then closes the escrow and intent ${address.toBase58()} and returns their rent to the owner.`);
 
   return {
     summary,
@@ -714,7 +773,10 @@ export async function prepareRevokeIntentTool(deps: ToolDeps, input: RevokeInten
       recent_blockhash: blockhash,
       last_valid_block_height: lastValidBlockHeight,
       intent: address.toBase58(),
-      escrow_token_account: escrowTokenAccount.toBase58(),
+      funding_mode: delegated ? "delegated" : "escrow",
+      escrow_token_account: delegated ? null : escrowTokenAccount.toBase58(),
+      owner_spender: delegated ? ownerSpender.toBase58() : null,
+      approved_amount_after: delegated ? reservedAfter.toString() : null,
       owner_token_account: ownerTokenAccount.toBase58(),
       creates_owner_token_account: createsOwnerTokenAccount,
       refund_amount: escrowBalance.toString(),

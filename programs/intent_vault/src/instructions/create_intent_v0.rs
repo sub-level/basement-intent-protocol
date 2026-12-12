@@ -11,8 +11,8 @@ use anchor_spl::token_interface::{
 use crate::asset::{hash_asset_id, validate_asset_id, AssetKind};
 use crate::constants::{
     COIN_ASSET_MAX_TOP10_HOLDER_BPS, COIN_ASSET_MIN_POOL_LIQUIDITY_USD_E2, ESCROW_SEED,
-    INTENT_SEED, MAX_CONFIRMATIONS, MAX_CONFIRMATION_COOLDOWN_SECS, MIN_CONFIRMATIONS,
-    MIN_CONFIRMATION_COOLDOWN_SECS, PROTOCOL_CONFIG_SEED,
+    FUNDING_MODE_ESCROW, INTENT_SEED, MAX_CONFIRMATIONS, MAX_CONFIRMATION_COOLDOWN_SECS,
+    MIN_CONFIRMATIONS, MIN_CONFIRMATION_COOLDOWN_SECS, PROTOCOL_CONFIG_SEED,
 };
 use crate::errors::IntentError;
 use crate::state::{IntentCreatedV0, IntentStatus, IntentV0, ProtocolConfigV0, TriggerCondition};
@@ -82,15 +82,18 @@ pub struct CreateIntentV0<'info> {
     pub system_program: Program<'info, System>,
 }
 
-/// Rejects Token-2022 escrow mints whose extensions break the escrow:
+/// Rejects Token-2022 mints whose extensions break either funding mode:
 /// - `TransferFeeConfig`: the escrow receives less than `max_spend_amount`, and withheld fees make
 ///   `close_account` fail on execute and revoke.
 /// - `TransferHook`: the hook can be set after deposit, and this program passes no extra accounts,
 ///   so every outgoing transfer (including revoke) would fail.
 /// - `PermanentDelegate`: the delegate can move escrowed tokens without the intent's signature.
 ///
+/// The same screen runs for delegated intents (`create_delegated_intent_v0`): a fee or hook breaks
+/// the execute transfers, and a permanent delegate can drain the reserved funds.
+///
 /// Legacy SPL Token mints have no extensions.
-fn require_supported_escrow_mint(escrow_mint: &AccountInfo) -> Result<()> {
+pub(crate) fn require_supported_escrow_mint(escrow_mint: &AccountInfo) -> Result<()> {
     if *escrow_mint.owner != Token2022::id() {
         return Ok(());
     }
@@ -116,12 +119,16 @@ fn require_supported_escrow_mint(escrow_mint: &AccountInfo) -> Result<()> {
     Ok(())
 }
 
-pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result<()> {
-    require!(
-        !ctx.accounts.protocol_config.paused,
-        IntentError::ProtocolPaused
-    );
-    require_supported_escrow_mint(&ctx.accounts.escrow_mint.to_account_info())?;
+/// Every guard `create_intent_v0` and `create_delegated_intent_v0` share, in order: pause, mint
+/// extensions, then the argument bounds. Returns `sha256(asset_id)`.
+pub(crate) fn validate_create_intent_args(
+    protocol_config: &ProtocolConfigV0,
+    escrow_mint: &AccountInfo,
+    args: &CreateIntentArgsV0,
+    now: i64,
+) -> Result<[u8; 32]> {
+    require!(!protocol_config.paused, IntentError::ProtocolPaused);
+    require_supported_escrow_mint(escrow_mint)?;
     require_keys_neq!(
         args.destination_owner,
         Pubkey::default(),
@@ -168,7 +175,6 @@ pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result
         IntentError::InvalidHolderBps
     );
 
-    let now = Clock::get()?.unix_timestamp;
     require_gt!(args.expires_at, now, IntentError::InvalidExpiry);
 
     // The spaced confirmations must all fit before expiry, or the intent could never execute.
@@ -200,14 +206,31 @@ pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result
             IntentError::CoinAssetGuardsNotNeutral
         );
     }
-    let asset_id_hash = hash_asset_id(&args.asset_id);
+    Ok(hash_asset_id(&args.asset_id))
+}
 
-    ctx.accounts.intent.set_inner(IntentV0 {
-        owner: ctx.accounts.owner.key(),
+/// The fields of a freshly armed intent, shared by both funding modes.
+pub(crate) struct NewIntentV0<'a> {
+    pub owner: Pubkey,
+    pub escrow_mint: Pubkey,
+    pub protocol_config: &'a ProtocolConfigV0,
+    pub args: &'a CreateIntentArgsV0,
+    pub asset_id_hash: [u8; 32],
+    pub now: i64,
+    pub bump: u8,
+    /// The escrow token account's bump (0 for delegated intents, which have no escrow).
+    pub escrow_bump: u8,
+    pub funding_mode: u8,
+}
+
+pub(crate) fn new_intent(fields: NewIntentV0) -> IntentV0 {
+    let args = fields.args;
+    IntentV0 {
+        owner: fields.owner,
         intent_id: args.intent_id,
-        escrow_mint: ctx.accounts.escrow_mint.key(),
+        escrow_mint: fields.escrow_mint,
         destination_owner: args.destination_owner,
-        asset_id_hash,
+        asset_id_hash: fields.asset_id_hash,
         trigger_condition: args.trigger_condition,
         target_price_e8: args.target_price_e8,
         min_pool_liquidity_usd_e2: args.min_pool_liquidity_usd_e2,
@@ -222,22 +245,45 @@ pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result
         // Creation time is the replay floor: every attestation must be strictly newer than the
         // intent. A closed intent's PDA can be re-created with the same `intent_id`, and this
         // floor rejects any attestation signed before the re-creation.
-        last_attestation_ts: now,
+        last_attestation_ts: fields.now,
         last_attested_price_e8: 0,
         expires_at: args.expires_at,
         status: IntentStatus::Armed,
-        bump: ctx.bumps.intent,
-        escrow_bump: ctx.bumps.escrow_token_account,
+        bump: fields.bump,
+        escrow_bump: fields.escrow_bump,
         asset_id: args.asset_id.clone(),
         // Fees are fixed at create: execute charges these rates, never the config's current ones.
-        protocol_fee_bps: ctx.accounts.protocol_config.protocol_fee_bps,
-        keeper_fee_bps: ctx.accounts.protocol_config.keeper_fee_bps,
+        protocol_fee_bps: fields.protocol_config.protocol_fee_bps,
+        keeper_fee_bps: fields.protocol_config.keeper_fee_bps,
         // The attester's per-intent sequence starts at 1, so every first reading is > 0.
         last_sequence: 0,
         last_source_updated_at: 0,
         last_counted_ts: 0,
-        _reserved: [0u8; 56],
-    });
+        funding_mode: fields.funding_mode,
+        _reserved: [0u8; 55],
+    }
+}
+
+pub fn handler(ctx: Context<CreateIntentV0>, args: CreateIntentArgsV0) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    let asset_id_hash = validate_create_intent_args(
+        &ctx.accounts.protocol_config,
+        &ctx.accounts.escrow_mint.to_account_info(),
+        &args,
+        now,
+    )?;
+
+    ctx.accounts.intent.set_inner(new_intent(NewIntentV0 {
+        owner: ctx.accounts.owner.key(),
+        escrow_mint: ctx.accounts.escrow_mint.key(),
+        protocol_config: &ctx.accounts.protocol_config,
+        args: &args,
+        asset_id_hash,
+        now,
+        bump: ctx.bumps.intent,
+        escrow_bump: ctx.bumps.escrow_token_account,
+        funding_mode: FUNDING_MODE_ESCROW,
+    }));
 
     transfer_checked(
         CpiContext::new(

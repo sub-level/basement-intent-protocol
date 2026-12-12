@@ -104,4 +104,12 @@ pub enum IntentError {
     AttesterRotationNotReady,
     #[msg("Attester must not be the protocol authority")]
     AttesterIsAuthority,
+    #[msg("Intent's funding mode does not match this instruction (escrow vs delegated)")]
+    WrongFundingMode,
+    #[msg("Owner token account balance is below the intent's max spend amount")]
+    InsufficientOwnerBalance,
+    #[msg("Owner token account does not approve the owner spender PDA for the spend amount")]
+    DelegationMissing,
+    #[msg("Owner token account balance is below the spend amount")]
+    DelegatedFundsUnavailable,
 }

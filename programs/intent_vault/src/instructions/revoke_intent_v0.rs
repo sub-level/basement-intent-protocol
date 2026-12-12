@@ -4,7 +4,7 @@ use anchor_spl::token_interface::{
     TransferChecked,
 };
 
-use crate::constants::{ESCROW_SEED, INTENT_SEED};
+use crate::constants::{ESCROW_SEED, FUNDING_MODE_ESCROW, INTENT_SEED};
 use crate::errors::IntentError;
 use crate::intent_seeds;
 use crate::state::{IntentRevokedV0, IntentStatus, IntentV0};
@@ -20,6 +20,7 @@ pub struct RevokeIntentV0<'info> {
         seeds = [INTENT_SEED, owner.key().as_ref(), &intent.intent_id.to_le_bytes()],
         bump = intent.bump,
         has_one = owner,
+        constraint = intent.funding_mode == FUNDING_MODE_ESCROW @ IntentError::WrongFundingMode,
     )]
     pub intent: Account<'info, IntentV0>,
 

@@ -19,7 +19,7 @@ export default function AccountsPage() {
     <Page
       eyebrow="Developers"
       title="Account layouts"
-      lead="Borsh layouts of the four program accounts. Offsets are bytes from the start of account data, including the 8 byte Anchor discriminator."
+      lead="Borsh layouts of the five program accounts. Offsets are bytes from the start of account data, including the 8 byte Anchor discriminator."
     >
       <H2 id="protocol-config">ProtocolConfigV0</H2>
       <p>
@@ -35,7 +35,7 @@ export default function AccountsPage() {
           ["104", "protocol_fee_bps", "u16", "At most 100"],
           ["106", "keeper_fee_bps", "u16", "At most 50"],
           ["108", "max_attestation_age_secs", "i64", "1 to 60"],
-          ["116", "paused", "bool", "Blocks create, tick, and execute (not revoke or expired refunds)"],
+          ["116", "paused", "bool", "Blocks create, tick, and execute in both funding modes (not revoke, expired refunds, or expire_delegated_intent_v0)"],
           ["117", "bump", "u8", "PDA bump"],
         ]}
       />
@@ -47,16 +47,17 @@ export default function AccountsPage() {
         <C>[156,139,33,200,52,214,103,240]</C>. Every field up to and including <C>asset_id</C> (offset
         218) has a fixed offset. <C>asset_id</C> is the only variable length field; the fields after it
         start at <C>222 + len(asset_id)</C>, so decode them with the IDL coder rather than fixed offsets.
-        Execute, revoke, and the expired refund close the account and return its rent to the owner, so a
-        settled intent has no account at its address. Its outcome is in the <C>IntentExecutedV0</C>,{" "}
-        <C>IntentRevokedV0</C>, or <C>IntentExpiredRefundedV0</C> event.
+        Execute, revoke, and the expired refund or expiry close the account and return its rent to the
+        owner, so a settled intent has no account at its address. Its outcome is in the{" "}
+        <C>IntentExecutedV0</C>, <C>IntentRevokedV0</C>, <C>IntentExpiredRefundedV0</C>, or{" "}
+        <C>DelegatedIntentExpiredV0</C> event.
       </p>
       <Layout
         fields={[
           ["0", "discriminator", "[u8; 8]", "Anchor account discriminator"],
           ["8", "owner", "Pubkey", "Creator; signs revoke"],
           ["40", "intent_id", "u64", "Owner chosen id, PDA seed"],
-          ["48", "escrow_mint", "Pubkey", "Mint of the escrowed tokens"],
+          ["48", "escrow_mint", "Pubkey", "Mint the order spends (escrowed in escrow mode, left in the owner's wallet in delegated mode)"],
           ["80", "destination_owner", "Pubkey", "Owner of the payout token account"],
           ["112", "asset_id_hash", "[u8; 32]", "sha256(asset_id)"],
           ["144", "trigger_condition", "enum (u8)", "0 PriceAtOrBelow, 1 PriceAtOrAbove"],
@@ -66,7 +67,7 @@ export default function AccountsPage() {
           ["163", "reject_mint_authority", "bool", "Reject if mint authority is active"],
           ["164", "reject_freeze_authority", "bool", "Reject if freeze authority is active"],
           ["165", "min_spend_amount", "u64", "Lowest spend at execution"],
-          ["173", "max_spend_amount", "u64", "Highest spend; amount escrowed"],
+          ["173", "max_spend_amount", "u64", "Highest spend; amount escrowed (escrow mode) or reserved in the owner's approval (delegated mode)"],
           ["181", "required_confirmations", "u8", "1 to 5"],
           ["182", "confirmation_cooldown_secs", "i64", "Min gap between counted hits"],
           ["190", "confirmations", "u8", "Counted hits in the current run"],
@@ -80,7 +81,7 @@ export default function AccountsPage() {
           ["207", "expires_at", "i64", "Unix seconds"],
           ["215", "status", "enum (u8)", "0 Armed, 1 Executed, 2 Revoked; this program writes only Armed"],
           ["216", "bump", "u8", "Intent PDA bump"],
-          ["217", "escrow_bump", "u8", "Escrow PDA bump"],
+          ["217", "escrow_bump", "u8", "Escrow PDA bump; 0 for delegated intents, which have no escrow"],
           ["218", "asset_id", "String", "u32 LE length, then up to 64 bytes"],
           ["222 + L", "protocol_fee_bps", "u16", "Protocol fee copied from the config at create; execute charges it"],
           ["224 + L", "keeper_fee_bps", "u16", "Keeper fee copied from the config at create; execute charges it"],
@@ -92,22 +93,51 @@ export default function AccountsPage() {
             "i64",
             "Timestamp of the last counted hit (run start or +1); 0 until the first. The cooldown and stale window run from it",
           ],
-          ["250 + L", "_reserved", "[u8; 56]", "Zeroed space for future fields"],
+          ["250 + L", "funding_mode", "u8", "0 escrow, 1 delegated. Carved out of the first byte of the former 56-byte _reserved, so every intent created before it existed reads 0"],
+          ["251 + L", "_reserved", "[u8; 55]", "Zeroed space for future fields"],
         ]}
       />
       <p>
         <C>L</C> is the byte length of <C>asset_id</C> (at most 64). Unused bytes after <C>_reserved</C>{" "}
-        (when <C>L &lt; 64</C>) are zero.
+        (when <C>L &lt; 64</C>) are zero. <C>funding_mode</C> took one byte out of <C>_reserved</C>{" "}
+        (56 to 55): the account is still 370 bytes and every other offset is unchanged. Because it
+        follows <C>asset_id</C>, its offset depends on <C>L</C> (260 for <C>cg:bitcoin</C>, where{" "}
+        <C>L = 10</C>); read it with the IDL coder.
       </p>
       <Callout title="Adding fields" tone="neutral">
         <p>
-          A new <C>IntentV0</C>, <C>PendingAuthorityV0</C>, or <C>PendingAttesterV0</C> field must be carved out of{" "}
+          A new <C>IntentV0</C>, <C>OwnerSpenderV0</C>, <C>PendingAuthorityV0</C>, or <C>PendingAttesterV0</C> field must be carved out of{" "}
           <C>_reserved</C> (shrinking it by the field&apos;s size), so the account size and every
           existing offset stay the same and existing accounts keep deserializing. Growing the account
           strands every existing one: accounts created before the fee, sequence, and source fields were
           appended are 286 bytes and no longer deserialize.
         </p>
       </Callout>
+
+      <H2 id="owner-spender">OwnerSpenderV0</H2>
+      <p>
+        One per owner and mint, at PDA <C>[&quot;spender&quot;, owner, mint]</C>, created by the
+        owner&apos;s first <C>create_delegated_intent_v0</C> on that mint (the owner pays its rent) and
+        never closed by this program. It is the token delegate of the owner&apos;s token account for
+        every delegated intent of that owner on that mint: a token account has one delegate slot, so the
+        orders share it. Size 117 bytes (8 + <C>INIT_SPACE</C>). Discriminator{" "}
+        <C>[47,82,111,67,140,170,96,196]</C>.
+      </p>
+      <Layout
+        fields={[
+          ["0", "discriminator", "[u8; 8]", "Anchor account discriminator"],
+          ["8", "owner", "Pubkey", "The intents' owner (PDA seed)"],
+          ["40", "mint", "Pubkey", "The intents' escrow_mint (PDA seed)"],
+          ["72", "reserved_total", "u64", "Sum of max_spend_amount over the owner's open delegated intents on mint. Create and revoke set the approval to this amount"],
+          ["80", "open_intents", "u32", "Number of the owner's open delegated intents on mint"],
+          ["84", "bump", "u8", "PDA bump"],
+          ["85", "_reserved", "[u8; 32]", "Zeroed space for future fields"],
+        ]}
+      />
+      <p>
+        Every path that closes a delegated intent (execute, revoke, expire) subtracts its{" "}
+        <C>max_spend_amount</C> from <C>reserved_total</C> and 1 from <C>open_intents</C>.
+      </p>
 
       <H2 id="pending-authority">PendingAuthorityV0</H2>
       <p>
@@ -167,10 +197,39 @@ const armed = await program.account.intentV0.all([
 
       <H2 id="escrow">Escrow token account</H2>
       <p>
-        A standard SPL or Token-2022 token account at PDA <C>[&quot;escrow&quot;, intent]</C>, with mint{" "}
-        <C>escrow_mint</C> and authority set to the intent PDA. It is closed on execute, revoke, and the
-        expired refund.
+        Escrow mode only. A standard SPL or Token-2022 token account at PDA{" "}
+        <C>[&quot;escrow&quot;, intent]</C>, with mint <C>escrow_mint</C> and authority set to the intent
+        PDA. It is closed on execute, revoke, and the expired refund. Delegated intents have none.
       </p>
+
+      <H2 id="events">Delegated-mode events</H2>
+      <ul>
+        <li>
+          <C>create_delegated_intent_v0</C> emits <C>IntentCreatedV0</C> (same fields as escrow mode),
+          then <C>OwnerSpenderUpdatedV0</C>.
+        </li>
+        <li>
+          <C>execute_delegated_intent_v0</C> emits <C>IntentExecutedV0</C> with{" "}
+          <C>refund_amount = 0</C> (nothing was escrowed), then <C>OwnerSpenderUpdatedV0</C>.
+        </li>
+        <li>
+          <C>revoke_delegated_intent_v0</C> emits <C>IntentRevokedV0</C> with <C>refund_amount = 0</C>,
+          then <C>OwnerSpenderUpdatedV0</C>.
+        </li>
+        <li>
+          <C>expire_delegated_intent_v0</C> emits <C>DelegatedIntentExpiredV0</C>{" "}
+          <C>{"{ intent, asset_id, caller, released_amount }"}</C> (<C>released_amount</C> is the
+          intent&apos;s <C>max_spend_amount</C>), then <C>OwnerSpenderUpdatedV0</C>.
+        </li>
+        <li>
+          <C>OwnerSpenderUpdatedV0</C>{" "}
+          <C>{"{ owner_spender, owner, mint, reserved_total, open_intents, approved_amount }"}</C>:
+          the spender&apos;s books after the instruction. <C>approved_amount</C> is the allowance the
+          instruction set on the owner&apos;s token account (<C>Some(0)</C> when revoke cleared it), or{" "}
+          <C>None</C> when it did not change the approval (execute, expire, or a revoke while another
+          delegate holds the slot).
+        </li>
+      </ul>
 
       <Callout title="Read layouts from the IDL" tone="neutral">
         <p>

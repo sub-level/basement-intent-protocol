@@ -3,6 +3,7 @@ use anchor_lang::prelude::*;
 pub mod asset;
 pub mod attester_rotation;
 pub mod constants;
+pub mod delegation;
 pub mod errors;
 pub mod instructions;
 pub mod oracle;
@@ -55,6 +56,28 @@ pub mod intent_vault {
 
     pub fn refund_expired_intent_v0(ctx: Context<RefundExpiredIntentV0>) -> Result<()> {
         instructions::refund_expired_intent_v0::handler(ctx)
+    }
+
+    pub fn create_delegated_intent_v0(
+        ctx: Context<CreateDelegatedIntentV0>,
+        args: CreateIntentArgsV0,
+    ) -> Result<()> {
+        instructions::create_delegated_intent_v0::handler(ctx, args)
+    }
+
+    pub fn execute_delegated_intent_v0(
+        ctx: Context<ExecuteDelegatedIntentV0>,
+        args: ExecuteIntentArgsV0,
+    ) -> Result<()> {
+        instructions::execute_delegated_intent_v0::handler(ctx, args)
+    }
+
+    pub fn revoke_delegated_intent_v0(ctx: Context<RevokeDelegatedIntentV0>) -> Result<()> {
+        instructions::revoke_delegated_intent_v0::handler(ctx)
+    }
+
+    pub fn expire_delegated_intent_v0(ctx: Context<ExpireDelegatedIntentV0>) -> Result<()> {
+        instructions::expire_delegated_intent_v0::handler(ctx)
     }
 
     pub fn propose_authority_v0(

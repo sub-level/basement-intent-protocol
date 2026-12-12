@@ -19,6 +19,16 @@ pub const ATTESTER_ROTATION_DELAY_SECS: i64 = 3_600;
 /// Seed prefix for an intent's token escrow PDA: `["escrow", intent_pubkey]`.
 pub const ESCROW_SEED: &[u8] = b"escrow";
 
+/// Seed prefix for an owner's delegated-mode token delegate `OwnerSpenderV0`:
+/// `["spender", owner, mint]`.
+pub const SPENDER_SEED: &[u8] = b"spender";
+
+/// `IntentV0.funding_mode`: `max_spend_amount` is escrowed in the intent's token account at create.
+pub const FUNDING_MODE_ESCROW: u8 = 0;
+/// `IntentV0.funding_mode`: tokens stay in the owner's token account until the order fires; the
+/// owner's `OwnerSpenderV0` is the approved delegate.
+pub const FUNDING_MODE_DELEGATED: u8 = 1;
+
 /// Domain separator prefixed to every Ed25519 CoinGecko attestation message.
 /// Prevents cross-protocol or cross-purpose signature reuse.
 pub const ATTESTATION_DOMAIN: &[u8] = b"BASEMENT_INTENT_V1";

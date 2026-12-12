@@ -135,14 +135,14 @@ claude mcp add basement-intents \\
         head={["Input", "Type", "Notes"]}
         wrap
         rows={[
-          [<C key="i">owner</C>, "pubkey", "Signs, pays fees and rent, funds the escrow"],
+          [<C key="i">owner</C>, "pubkey", "Signs, pays fees and rent, funds the order"],
           [<C key="i">escrow_mint</C>, "pubkey", "SPL Token or Token-2022 mint, for example USDC"],
           [<C key="i">destination_owner</C>, "pubkey", "Wallet paid on execution"],
           [<C key="i">asset_id</C>, "string", "sol: or cg: asset id"],
           [<C key="i">trigger_condition</C>, "priceAtOrBelow | priceAtOrAbove", ""],
           [<C key="i">target_price_usd</C>, "decimal string", "At most 8 decimals"],
           [<C key="i">min_spend</C>, "decimal string", "Whole tokens; scaled with the mint's real decimals"],
-          [<C key="i">max_spend</C>, "decimal string", "Whole tokens; this amount is escrowed now"],
+          [<C key="i">max_spend</C>, "decimal string", "Whole tokens; escrowed now (escrow) or added to the wallet approval (delegated). The owner's balance must cover it in both modes"],
           [<C key="i">required_confirmations</C>, "integer", "1 to 5"],
           [
             <C key="i">confirmation_cooldown_secs</C>,
@@ -157,6 +157,11 @@ claude mcp add basement-intents \\
           [<C key="i">reject_freeze_authority</C>, "boolean, optional", "sol: default true; cg: must be false or omitted"],
           [<C key="i">intent_id</C>, "u64 string, optional", "Seeds the intent PDA. Random when omitted"],
           [<C key="i">owner_token_account</C>, "pubkey, optional", "Defaults to the owner's associated token account"],
+          [
+            <C key="i">funding_mode</C>,
+            "escrow | delegated, optional",
+            "Default escrow (create_intent_v0). delegated builds create_delegated_intent_v0: tokens stay in the wallet, which approves the owner's spender PDA",
+          ],
         ]}
       />
       <p>
@@ -165,8 +170,14 @@ claude mcp add basement-intents \\
         <C>create_intent_v0</C> with the program IDL through Anchor and returns{" "}
         <C>transaction_base64</C> (a legacy transaction, unsigned, fee payer the owner),{" "}
         <C>required_signers</C>, <C>recent_blockhash</C>, <C>last_valid_block_height</C>, <C>intent</C>,{" "}
-        <C>intent_id</C>, <C>escrow_token_account</C>, <C>owner_token_account</C>, <C>token_program</C>,{" "}
-        <C>mint_decimals</C>, and the exact onchain <C>args</C>. The summary states the escrow amount,
+        <C>intent_id</C>, <C>funding_mode</C>, <C>escrow_token_account</C>, <C>owner_spender</C>,{" "}
+        <C>approved_amount_after</C>, <C>owner_token_account</C>, <C>token_program</C>,{" "}
+        <C>mint_decimals</C>, and the exact onchain <C>args</C>. For escrow, <C>owner_spender</C> and{" "}
+        <C>approved_amount_after</C> are null. For delegated, <C>escrow_token_account</C> is null and{" "}
+        <C>approved_amount_after</C> is the owner spender&apos;s current <C>reserved_total</C> (0 when
+        it does not exist yet) plus this order&apos;s <C>max_spend</C>; the summary says the approval
+        replaces any other approval on that token account and that the order only fires while the
+        wallet holds the funds and the approval. The summary states the escrow amount,
         trigger, confirmations, expiry, payout range, and the current fee bps, which the intent stores
         at creation and execution charges. Sign before the blockhash
         expires, or call the tool again.
@@ -178,7 +189,9 @@ claude mcp add basement-intents \\
         checking that the program owns it. Returns the <C>IntentV0</C> fields with their Rust names
         (including <C>protocol_fee_bps</C>, <C>keeper_fee_bps</C>, <C>last_sequence</C>, and{" "}
         <C>last_source_updated_at</C>; not the bumps or <C>_reserved</C>), plus{" "}
-        <C>escrow_token_account</C>, <C>target_price_usd</C>, and <C>expires_at_iso</C>. Execute,
+        <C>funding_mode</C> (<C>escrow</C> or <C>delegated</C>), <C>escrow_token_account</C> (null for
+        delegated), <C>owner_spender</C> (null for escrow), <C>target_price_usd</C>, and{" "}
+        <C>expires_at_iso</C>. The summary names the funding mode. Execute,
         revoke, and the expired refund close the intent account, so a missing account refuses with{" "}
         <C>IntentNotFound: intent &lt;address&gt; not found, it may have been executed or revoked
         (closed)</C>.
@@ -189,7 +202,7 @@ claude mcp add basement-intents \\
         Input: <C>owner</C> (pubkey). One <C>getProgramAccounts</C> call with a memcmp on{" "}
         <C>IntentV0.owner</C> at offset 8, computed from the IDL layout. Returns <C>count</C>,{" "}
         <C>owner_memcmp_offset</C>, and <C>intents</C> sorted by <C>intent_id</C>, each in the{" "}
-        <C>get_intent</C> format.
+        <C>get_intent</C> format. The summary counts intents by status and by funding mode.
       </p>
 
       <H3 id="prepare_revoke_intent">prepare_revoke_intent</H3>
@@ -203,10 +216,16 @@ claude mcp add basement-intents \\
         ]}
       />
       <p>
-        Builds <C>revoke_intent_v0</C>, which refunds the escrow to the owner and closes the escrow and
-        intent accounts. When the owner&apos;s associated token account is missing, the transaction
-        creates it first. Returns the same transaction fields as create, plus{" "}
-        <C>refund_amount</C> and <C>creates_owner_token_account</C>.
+        Picks the instruction from the intent&apos;s <C>funding_mode</C>. Escrow: builds{" "}
+        <C>revoke_intent_v0</C>, which refunds the escrow to the owner and closes the escrow and intent
+        accounts. Delegated: builds <C>revoke_delegated_intent_v0</C>, which closes the intent and sets
+        the wallet approval to what the owner&apos;s other open delegated orders still reserve (clearing
+        it at 0) when the owner spender is the current delegate; it refuses with{" "}
+        <C>OwnerSpenderNotFound</C> if the spender account is missing. When the owner&apos;s associated
+        token account is missing, the transaction creates it first. Returns the same transaction fields
+        as create, plus <C>funding_mode</C>, <C>escrow_token_account</C>, <C>owner_spender</C>,{" "}
+        <C>approved_amount_after</C>, <C>refund_amount</C> (0 for delegated), and{" "}
+        <C>creates_owner_token_account</C>.
       </p>
 
       <H2 id="errors">Refusals</H2>
@@ -220,7 +239,7 @@ claude mcp add basement-intents \\
           ],
           [
             "Server",
-            "MalformedPublicKey, InvalidDecimalAmount, ExcessDecimalPrecision, AmountExceedsU64, InvalidExpiryInput, ProtocolConfigNotFound, EscrowMintNotFound, UnsupportedTokenProgram, OwnerTokenAccountNotFound, OwnerTokenAccountMismatch, InsufficientOwnerBalance, IntentIdInUse, IntentNotFound, IntentOwnerMismatch, AccountNotOwnedByProgram, AccountNotIntentV0, EscrowTokenAccountNotFound, CoinGeckoRequestFailed, InternalError",
+            "MalformedPublicKey, InvalidDecimalAmount, ExcessDecimalPrecision, AmountExceedsU64, InvalidExpiryInput, ProtocolConfigNotFound, EscrowMintNotFound, UnsupportedTokenProgram, OwnerTokenAccountNotFound, OwnerTokenAccountMismatch, InsufficientOwnerBalance, IntentIdInUse, IntentNotFound, IntentOwnerMismatch, AccountNotOwnedByProgram, AccountNotIntentV0, EscrowTokenAccountNotFound, OwnerSpenderNotFound, CoinGeckoRequestFailed, InternalError",
           ],
         ]}
       />

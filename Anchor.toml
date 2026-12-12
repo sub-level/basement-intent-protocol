@@ -23,6 +23,26 @@ wallet = "~/.config/solana/id.json"
 # Load the program as upgradeable with the provider wallet as upgrade authority, as on a real
 # cluster: `initialize_protocol_v0` only accepts the upgrade authority.
 upgradeable = true
+# The genesis also loads the Squads v4 program; give the validator time to start.
+startup_wait = 30000
 
 [scripts]
 test = "pnpm exec ts-mocha -p ./tsconfig.json -t 1000000 tests/**/*.ts"
+
+# Squads v4 multisig program (dumped from devnet with `solana program dump`) for the smart-wallet
+# owner tests in tests/smart_wallet.ts.
+[[test.genesis]]
+address = "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf"
+program = "tests/fixtures/squads_multisig_v4.so"
+
+# Any `[test.validator]` entry makes Anchor pass `--bind-address` (default 0.0.0.0, which this
+# validator's gossip rejects), so pin it to localhost.
+[test.validator]
+bind_address = "127.0.0.1"
+
+# Squads v4 ProgramConfig PDA (["multisig", "program_config"]), saved from devnet with
+# `solana account BSTq9w3kZwNwpBXJEvTZz2G9ZTNyKBvoSeXMvwb4cNZr -u devnet --output json`. Its
+# multisig creation fee is 0, so `multisig_create_v2` moves no lamports to the treasury.
+[[test.validator.account]]
+address = "BSTq9w3kZwNwpBXJEvTZz2G9ZTNyKBvoSeXMvwb4cNZr"
+filename = "tests/fixtures/squads_program_config.json"

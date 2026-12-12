@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import { expect } from "chai";
 import { BN } from "@coral-xyz/anchor";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { deriveEscrowPda } from "@basement-protocol/sdk";
+import { deriveEscrowPda, deriveOwnerSpenderPda } from "@basement-protocol/sdk";
 import type { MarketSnapshot } from "@basement-protocol/attester";
 import { runTool } from "../src/mcp/server";
 import { coingeckoQuoteTool, getIntentTool, listIntentsTool, ToolDeps } from "../src/mcp/tools";
@@ -39,7 +39,9 @@ describe("get_intent", () => {
       owner: OWNER.toBase58(),
       intent_id: "7",
       escrow_mint: USDC_MINT.toBase58(),
+      funding_mode: "escrow",
       escrow_token_account: escrow.toBase58(),
+      owner_spender: null,
       destination_owner: DESTINATION_OWNER.toBase58(),
       asset_id: "cg:nvidia-xstock",
       asset_id_hash_hex: createHash("sha256").update("cg:nvidia-xstock").digest("hex"),
@@ -65,6 +67,29 @@ describe("get_intent", () => {
       expires_at_iso: "2027-01-16T08:00:00.000Z",
       status: "armed",
     });
+  });
+
+  it("shows a delegated intent's funding mode and spender PDA instead of an escrow", async () => {
+    const intent = await setIntent(connection, deps, {
+      owner: OWNER,
+      intentId: 8n,
+      escrowMint: USDC_MINT,
+      destinationOwner: DESTINATION_OWNER,
+      assetId: "cg:nvidia-xstock",
+      maxSpendAmount: 300_000_000n,
+      fundingMode: 1,
+    });
+    const out = await getIntentTool(deps, { intent: intent.toBase58() });
+    const [spender] = deriveOwnerSpenderPda(OWNER, USDC_MINT, deps.program.programId);
+    expect(out.data).to.deep.include({
+      funding_mode: "delegated",
+      escrow_token_account: null,
+      owner_spender: spender.toBase58(),
+      max_spend_amount: "300000000",
+    });
+    expect(out.summary).to.equal(
+      `Intent ${intent.toBase58()} (delegated funding) is armed: priceAtOrBelow $160 on cg:nvidia-xstock, 1/2 confirmations, expires 2027-01-16T08:00:00.000Z.`
+    );
   });
 
   it("reports a closed (missing) intent with the exact message", async () => {
@@ -99,13 +124,24 @@ describe("list_intents", () => {
     const nine = await setIntent(connection, deps, { ...fixture, owner: OWNER, intentId: 9n });
     const three = await setIntent(connection, deps, { ...fixture, owner: OWNER, intentId: 3n });
     await setIntent(connection, deps, { ...fixture, owner: OTHER_OWNER, intentId: 4n });
+    const five = await setIntent(connection, deps, { ...fixture, owner: OWNER, intentId: 5n, fundingMode: 1 });
 
     const out = await listIntentsTool(deps, { owner: OWNER.toBase58() });
-    expect(out.data.count).to.equal(2);
+    expect(out.data.count).to.equal(3);
+    expect(out.summary).to.equal(
+      `${OWNER.toBase58()} has 3 intent account(s) on localnet (3 armed, 2 escrow, 1 delegated). The current program closes an intent when it is executed or revoked, so those no longer appear.`
+    );
     expect(out.data.owner_memcmp_offset).to.equal(8);
-    expect((out.data.intents as Array<{ intent: string; intent_id: string }>).map((i) => [i.intent_id, i.intent])).to.deep.equal([
-      ["3", three.toBase58()],
-      ["9", nine.toBase58()],
+    expect(
+      (out.data.intents as Array<{ intent: string; intent_id: string; funding_mode: string }>).map((i) => [
+        i.intent_id,
+        i.intent,
+        i.funding_mode,
+      ])
+    ).to.deep.equal([
+      ["3", three.toBase58(), "escrow"],
+      ["5", five.toBase58(), "delegated"],
+      ["9", nine.toBase58(), "escrow"],
     ]);
 
     expect(connection.gpaCalls).to.have.length(1);

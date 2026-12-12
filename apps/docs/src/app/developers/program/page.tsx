@@ -142,14 +142,24 @@ export default function ProgramPage() {
           ],
           [
             <C key="e">IntentExecutedV0</C>,
-            <C key="i">execute_intent_v0</C>,
+            <C key="i">execute_intent_v0, execute_delegated_intent_v0 (refund_amount 0)</C>,
             <C key="f">intent, asset_id, keeper, spend_amount, net_destination_amount, protocol_fee, keeper_fee, refund_amount</C>,
           ],
-          [<C key="e">IntentRevokedV0</C>, <C key="i">revoke_intent_v0</C>, <C key="f">intent, asset_id, refund_amount</C>],
+          [<C key="e">IntentRevokedV0</C>, <C key="i">revoke_intent_v0, revoke_delegated_intent_v0 (refund_amount 0)</C>, <C key="f">intent, asset_id, refund_amount</C>],
           [
             <C key="e">IntentExpiredRefundedV0</C>,
             <C key="i">refund_expired_intent_v0</C>,
             <C key="f">intent, asset_id, caller, refund_amount</C>,
+          ],
+          [
+            <C key="e">DelegatedIntentExpiredV0</C>,
+            <C key="i">expire_delegated_intent_v0</C>,
+            <C key="f">intent, asset_id, caller, released_amount</C>,
+          ],
+          [
+            <C key="e">OwnerSpenderUpdatedV0</C>,
+            <C key="i">create_, execute_, revoke_, expire_delegated_intent_v0</C>,
+            <C key="f">owner_spender, owner, mint, reserved_total, open_intents, approved_amount (Option&lt;u64&gt;; None when the approval was not changed)</C>,
           ],
           [
             <C key="e">ProtocolAuthorityTransferredV0</C>,

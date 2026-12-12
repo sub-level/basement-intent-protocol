@@ -8,7 +8,7 @@ export default function SdkPage() {
     <Page
       eyebrow="Developers"
       title="SDK"
-      lead="@basement-protocol/sdk parses asset ids, derives PDAs, builds create_intent_v0 without Anchor, and serializes and signs attestations."
+      lead="@basement-protocol/sdk parses asset ids, derives PDAs, builds create_intent_v0 and the delegated-mode create, revoke, and re-approve instructions without Anchor, and serializes and signs attestations."
     >
       <Callout title="Workspace package" tone="neutral">
         <p>
@@ -63,6 +63,35 @@ const tx = new Transaction().add(instruction);
         Amounts accept <C>BN</C> or <C>bigint</C>.
       </p>
 
+      <H2 id="delegated">Keep-in-wallet (delegated) mode</H2>
+      <p>
+        <C>buildCreateDelegatedIntentV0Instruction(owner, assetId, args, accounts)</C> takes the same
+        args and accounts as <C>buildCreateIntentV0Instruction</C> and returns{" "}
+        <C>{"{ instruction, intent, ownerSpender, ownerTokenAccount }"}</C>. No tokens move: the
+        owner&apos;s token account approves <C>ownerSpender</C> for every open delegated order of the
+        owner on that mint, replacing any other approval on that token account.
+      </p>
+      <Code
+        code={`
+import {
+  buildCreateDelegatedIntentV0Instruction,
+  buildReapproveOwnerSpenderInstruction,
+  buildRevokeDelegatedIntentV0Instruction,
+} from "@basement-protocol/sdk";
+
+const { instruction, intent, ownerSpender } = buildCreateDelegatedIntentV0Instruction(
+  owner, assetId, args, { escrowMint: usdcMint }
+);
+
+// Cancel: closes the intent and lowers the approval to what the other open orders reserve.
+const revokeIx = buildRevokeDelegatedIntentV0Instruction(owner, intent, { escrowMint: usdcMint });
+
+// After another app replaced the approval: approve the spender again for the stored
+// OwnerSpenderV0.reserved_total (read it with program.account.ownerSpenderV0.fetch).
+const reapproveIx = buildReapproveOwnerSpenderInstruction(owner, usdcMint, reservedTotal, 6);
+`}
+      />
+
       <H2 id="exports">Exports</H2>
       <h3>Asset ids (src/asset.ts)</h3>
       <Table
@@ -84,10 +113,11 @@ const tx = new Transaction().add(instruction);
         wrap
         rows={[
           [<C key="n">INTENT_VAULT_PROGRAM_ID</C>, "The program id as a PublicKey"],
-          [<C key="n">PROTOCOL_CONFIG_SEED, INTENT_SEED, ESCROW_SEED, PENDING_AUTHORITY_SEED, PENDING_ATTESTER_SEED</C>, "Seed buffers"],
+          [<C key="n">PROTOCOL_CONFIG_SEED, INTENT_SEED, ESCROW_SEED, PENDING_AUTHORITY_SEED, PENDING_ATTESTER_SEED, SPENDER_SEED</C>, "Seed buffers"],
           [<C key="n">deriveProtocolConfigPda(programId?)</C>, "Returns [pda, bump]"],
           [<C key="n">deriveIntentPda(owner, intentId, programId?)</C>, "Returns [pda, bump]; intentId is BN or bigint"],
           [<C key="n">deriveEscrowPda(intent, programId?)</C>, "Returns [pda, bump]"],
+          [<C key="n">deriveOwnerSpenderPda(owner, mint, programId?)</C>, "OwnerSpenderV0 PDA [\"spender\", owner, mint]: the delegated-mode token delegate; returns [pda, bump]"],
           [<C key="n">derivePendingAuthorityPda(programId?)</C>, "PendingAuthorityV0 PDA [\"pending_authority\", protocol_config]; returns [pda, bump]"],
           [<C key="n">derivePendingAttesterPda(programId?)</C>, "PendingAttesterV0 PDA [\"pending_attester\", protocol_config]; returns [pda, bump]"],
         ]}
@@ -99,6 +129,15 @@ const tx = new Transaction().add(instruction);
         rows={[
           [<C key="n">buildCreateIntentV0Instruction(owner, assetId, args, accounts)</C>, "Builds the instruction without Anchor or the IDL"],
           [<C key="n">encodeCreateIntentV0Data(assetId, args)</C>, "Discriminator plus Borsh encoded CreateIntentArgsV0"],
+          [<C key="n">encodeCreateIntentArgsV0(assetId, args)</C>, "Borsh encoded CreateIntentArgsV0 alone (shared by both create instructions)"],
+          [<C key="n">buildCreateDelegatedIntentV0Instruction(owner, assetId, args, accounts)</C>, "create_delegated_intent_v0 without Anchor; returns { instruction, intent, ownerSpender, ownerTokenAccount }"],
+          [<C key="n">buildRevokeDelegatedIntentV0Instruction(owner, intent, accounts)</C>, "revoke_delegated_intent_v0; accounts = { escrowMint, ownerTokenAccount?, tokenProgram?, programId? }"],
+          [<C key="n">buildReapproveOwnerSpenderInstruction(owner, escrowMint, amount, decimals, accounts?)</C>, "Owner-signed token ApproveChecked setting the spender PDA as delegate for amount (pass reserved_total)"],
+          [<C key="n">FUNDING_MODE_ESCROW, FUNDING_MODE_DELEGATED</C>, "0, 1 (IntentV0.funding_mode)"],
+          [<C key="n">fundingModeName(fundingMode)</C>, "\"escrow\" or \"delegated\"; throws on any other value"],
+          [<C key="n">FundingMode, CreateDelegatedIntentV0Instruction</C>, "Types"],
+          [<C key="n">CREATE_DELEGATED_INTENT_V0_DISCRIMINATOR</C>, "[25,17,2,135,215,62,164,252]"],
+          [<C key="n">REVOKE_DELEGATED_INTENT_V0_DISCRIMINATOR</C>, "[34,203,222,246,60,233,210,233]"],
           [<C key="n">deriveAssociatedTokenAddress(owner, mint, tokenProgram?)</C>, "ATA address"],
           [<C key="n">CreateIntentV0Args, CreateIntentV0Accounts, CreateIntentV0Instruction</C>, "Types"],
           [<C key="n">U64Like, I64Like</C>, "BN | bigint"],
@@ -133,9 +172,10 @@ const tx = new Transaction().add(instruction);
 
       <H2 id="other">Other instructions</H2>
       <p>
-        The SDK has builders only for <C>create_intent_v0</C>, <C>record_tick_v1</C>, and the Ed25519
-        check. For <C>execute_intent_v0</C>, <C>revoke_intent_v0</C>,{" "}
-        <C>refund_expired_intent_v0</C>, and the protocol, authority, and attester rotation instructions, use an Anchor <C>Program</C> with the generated IDL, as the keeper and{" "}
+        The SDK has builders only for <C>create_intent_v0</C>, <C>create_delegated_intent_v0</C>,{" "}
+        <C>revoke_delegated_intent_v0</C>, the re-approval, <C>record_tick_v1</C>, and the Ed25519
+        check. For <C>execute_intent_v0</C>, <C>execute_delegated_intent_v0</C>,{" "}
+        <C>revoke_intent_v0</C>, <C>refund_expired_intent_v0</C>, <C>expire_delegated_intent_v0</C>, and the protocol, authority, and attester rotation instructions, use an Anchor <C>Program</C> with the generated IDL, as the keeper and{" "}
         <C>scripts/devnet-init.ts</C> do:
       </p>
       <Code

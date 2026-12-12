@@ -10,7 +10,13 @@ import {
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
 import { AccountInfo, Connection, Keypair, PublicKey } from "@solana/web3.js";
-import { deriveEscrowPda, deriveIntentPda, deriveProtocolConfigPda, hashAssetId } from "@basement-protocol/sdk";
+import {
+  deriveEscrowPda,
+  deriveIntentPda,
+  deriveOwnerSpenderPda,
+  deriveProtocolConfigPda,
+  hashAssetId,
+} from "@basement-protocol/sdk";
 import type { IntentVault } from "../../../target/types/intent_vault";
 import type { ToolDeps } from "../src/mcp/tools";
 
@@ -166,6 +172,8 @@ export interface IntentFixture {
   destinationOwner: PublicKey;
   assetId: string;
   maxSpendAmount: bigint;
+  /** Defaults to escrow (0). */
+  fundingMode?: number;
 }
 
 /** Stores an Armed `IntentV0` encoded with the program's Anchor coder, plus its funded escrow. */
@@ -204,10 +212,36 @@ export async function setIntent(
     keeperFeeBps: 25,
     lastSequence: new BN(4),
     lastSourceUpdatedAt: new BN(NOW_SECS - 45),
-    reserved: new Array(64).fill(0),
+    lastCountedTs: new BN(NOW_SECS - 30),
+    fundingMode: f.fundingMode ?? 0,
+    reserved: new Array(55).fill(0),
   });
   connection.set(intent, programId, data);
-  const [escrow] = deriveEscrowPda(intent, programId);
-  connection.set(escrow, TOKEN_PROGRAM_ID, tokenAccountData(f.escrowMint, intent, f.maxSpendAmount));
+  if ((f.fundingMode ?? 0) === 0) {
+    const [escrow] = deriveEscrowPda(intent, programId);
+    connection.set(escrow, TOKEN_PROGRAM_ID, tokenAccountData(f.escrowMint, intent, f.maxSpendAmount));
+  }
   return intent;
+}
+
+/** Stores an `OwnerSpenderV0` (the delegated-mode token delegate) for `owner` + `mint`. */
+export async function setOwnerSpender(
+  connection: MockConnection,
+  deps: ToolDeps,
+  owner: PublicKey,
+  mint: PublicKey,
+  reservedTotal: bigint,
+  openIntents: number
+): Promise<PublicKey> {
+  const [pda, bump] = deriveOwnerSpenderPda(owner, mint, deps.program.programId);
+  const data = await deps.program.coder.accounts.encode("ownerSpenderV0", {
+    owner,
+    mint,
+    reservedTotal: new BN(reservedTotal.toString()),
+    openIntents,
+    bump,
+    reserved: new Array(32).fill(0),
+  });
+  connection.set(pda, deps.program.programId, data);
+  return pda;
 }

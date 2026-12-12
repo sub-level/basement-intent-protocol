@@ -29,7 +29,7 @@ export default function InstructionsPage() {
     <Page
       eyebrow="Developers"
       title="Instructions"
-      lead="The thirteen instructions of intent_vault, with accounts in order and args. Flags: w = writable, s = signer."
+      lead="The seventeen instructions of intent_vault, with accounts in order and args. Flags: w = writable, s = signer."
     >
       <H2 id="initialize_protocol_v0">initialize_protocol_v0</H2>
       <p>
@@ -98,9 +98,21 @@ export default function InstructionsPage() {
         <a href="#apply_attester_v0">apply</a>).
       </p>
 
+      <Callout title="Two funding modes" tone="neutral">
+        <p>
+          <C>create_intent_v0</C>, <C>execute_intent_v0</C>, <C>revoke_intent_v0</C>, and{" "}
+          <C>refund_expired_intent_v0</C> are escrow mode (<C>funding_mode = 0</C>). The four{" "}
+          <a href="#create_delegated_intent_v0">delegated instructions</a> are keep-in-wallet mode (
+          <C>funding_mode = 1</C>). Each instruction requires its own mode (<C>WrongFundingMode</C>).
+          An escrow instruction given a delegated intent usually fails earlier, with Anchor&apos;s{" "}
+          <C>AccountNotInitialized</C>, because a delegated intent has no escrow token account.{" "}
+          <C>record_tick_v1</C> works for both. See <a href="/docs/funding-modes">funding modes</a>.
+        </p>
+      </Callout>
+
       <H2 id="create_intent_v0">create_intent_v0</H2>
       <p>
-        Validates the rule, creates the intent and its escrow, and moves <C>max_spend_amount</C> from the
+        Escrow mode. Validates the rule, creates the intent and its escrow, and moves <C>max_spend_amount</C> from the
         owner with <C>transfer_checked</C>. Emits <C>IntentCreatedV0</C>. Discriminator{" "}
         <C>[129,222,205,78,5,137,29,52]</C>.
       </p>
@@ -150,7 +162,7 @@ export default function InstructionsPage() {
         <C>last_attestation_ts</C> to the current cluster time, <C>last_attested_price_e8 = 0</C>,{" "}
         <C>status = Armed</C>, <C>protocol_fee_bps</C> and <C>keeper_fee_bps</C> copied from the config
         (fixed for the life of the intent), <C>last_sequence = 0</C>,{" "}
-        <C>last_source_updated_at = 0</C>, <C>last_counted_ts = 0</C>, and <C>_reserved</C> zeroed. Starting <C>last_attestation_ts</C> at creation time means every reading
+        <C>last_source_updated_at = 0</C>, <C>last_counted_ts = 0</C>, <C>funding_mode = 0</C>, and <C>_reserved</C> zeroed. Starting <C>last_attestation_ts</C> at creation time means every reading
         must be newer than the intent, so readings signed for a closed intent at the same address (same
         owner and <C>intent_id</C>) are rejected. A re-created intent restarts at <C>last_sequence = 0</C>,
         so this creation-time floor, not the sequence, is what rejects those readings.
@@ -210,7 +222,7 @@ export default function InstructionsPage() {
           ["keeper", "s", "Any key"],
           ["protocol_config", "", "PDA [\"protocol_config\"]"],
           ["owner", "w", "Must equal intent.owner; receives intent and escrow rent"],
-          ["intent", "w", "PDA [\"intent\", intent.owner, intent.intent_id LE]; closed to owner"],
+          ["intent", "w", "PDA [\"intent\", intent.owner, intent.intent_id LE]; funding_mode = 0 (WrongFundingMode); closed to owner"],
           ["escrow_mint", "", "Must equal intent.escrow_mint"],
           ["escrow_token_account", "w", "PDA [\"escrow\", intent], authority = intent"],
           ["destination_token_account", "w", "mint = escrow_mint, authority = intent.destination_owner"],
@@ -243,7 +255,7 @@ export default function InstructionsPage() {
       <Accounts
         rows={[
           ["owner", "w, s", "Must equal intent.owner (has_one); receives intent and escrow rent"],
-          ["intent", "w", "PDA [\"intent\", owner, intent.intent_id LE]; closed to owner"],
+          ["intent", "w", "PDA [\"intent\", owner, intent.intent_id LE]; funding_mode = 0 (WrongFundingMode); closed to owner"],
           ["escrow_mint", "", "Must equal intent.escrow_mint"],
           ["escrow_token_account", "w", "PDA [\"escrow\", intent], authority = intent"],
           ["owner_token_account", "w", "mint = escrow_mint, authority = owner"],
@@ -265,11 +277,125 @@ export default function InstructionsPage() {
         rows={[
           ["caller", "s", "Any key"],
           ["owner", "w", "Must equal intent.owner; receives intent and escrow rent"],
-          ["intent", "w", "PDA [\"intent\", intent.owner, intent.intent_id LE]; closed to owner"],
+          ["intent", "w", "PDA [\"intent\", intent.owner, intent.intent_id LE]; funding_mode = 0 (WrongFundingMode); closed to owner"],
           ["escrow_mint", "", "Must equal intent.escrow_mint"],
           ["escrow_token_account", "w", "PDA [\"escrow\", intent], authority = intent"],
           ["owner_token_account", "w", "mint = escrow_mint, authority = intent.owner (else ConstraintTokenOwner)"],
           ["token_program", "", "Token or Token-2022 program matching both token accounts"],
+        ]}
+      />
+      <p>No args.</p>
+
+      <H2 id="create_delegated_intent_v0">create_delegated_intent_v0</H2>
+      <p>
+        Keep-in-wallet mode. Same args (<C>CreateIntentArgsV0</C>) and the same checks, in the same
+        order, as <a href="#create_intent_v0">create_intent_v0</a>, including the Token-2022 extension
+        screen. Then the owner&apos;s token account balance must be at least <C>max_spend_amount</C> (
+        <C>InsufficientOwnerBalance</C>). No tokens move. The program creates the owner&apos;s{" "}
+        <C>OwnerSpenderV0</C> on the first delegated intent for this mint (<C>init_if_needed</C>; the
+        owner pays its rent once), adds <C>max_spend_amount</C> to <C>reserved_total</C> and 1 to{" "}
+        <C>open_intents</C>, stores the intent with <C>funding_mode = 1</C> and{" "}
+        <C>escrow_bump = 0</C>, and CPIs the token program&apos;s <C>ApproveChecked</C> with the owner
+        as authority, setting the spender PDA as delegate for exactly <C>reserved_total</C>. That
+        replaces whatever delegate the token account had. Emits <C>IntentCreatedV0</C> and{" "}
+        <C>OwnerSpenderUpdatedV0</C>. Discriminator <C>[25,17,2,135,215,62,164,252]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["owner", "w, s", "Pays rent; stored as owner; authority of the approval"],
+          ["protocol_config", "", "PDA [\"protocol_config\"]"],
+          ["escrow_mint", "", "The mint the order spends; same extension screen as create_intent_v0"],
+          ["owner_token_account", "w", "mint = escrow_mint, authority = owner; balance >= max_spend_amount"],
+          ["owner_spender", "w", "init_if_needed, PDA [\"spender\", owner, escrow_mint]"],
+          ["intent", "w", "init, PDA [\"intent\", owner, intent_id LE]"],
+          ["token_program", "", "Token or Token-2022 program"],
+          ["system_program", "", "System program"],
+        ]}
+      />
+      <p>
+        <C>init_if_needed</C> cannot reset an existing spender: Anchor only runs the create path while
+        the PDA is still owned by the system program, this program never closes an{" "}
+        <C>OwnerSpenderV0</C>, and the handler writes its identity fields only when <C>owner</C> is
+        still the zero key.
+      </p>
+
+      <H2 id="execute_delegated_intent_v0">execute_delegated_intent_v0</H2>
+      <p>
+        Settles a delegated intent. Same checks as <a href="#execute_intent_v0">execute_intent_v0</a>{" "}
+        (pause, Armed, expiry, confirmations, freshness, spend bounds) and the same fee math at the
+        intent&apos;s fixed rates. Then the owner&apos;s token account must name the spender PDA as its
+        delegate with <C>delegated_amount &gt;= spend_amount</C> (else <C>DelegationMissing</C>), and
+        hold at least <C>spend_amount</C> (else <C>DelegatedFundsUnavailable</C>). On either error the
+        transaction fails and the intent stays Armed. On success it transfers net, protocol fee, and
+        keeper fee (each only if above zero) straight from the owner&apos;s token account, signed by the
+        spender PDA; subtracts <C>max_spend_amount</C> from <C>reserved_total</C> and 1 from{" "}
+        <C>open_intents</C>; and closes the intent to the owner. Emits <C>IntentExecutedV0</C> (
+        <C>refund_amount = 0</C>) and <C>OwnerSpenderUpdatedV0</C>. Discriminator{" "}
+        <C>[148,85,98,164,62,78,12,42]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["keeper", "s", "Any key"],
+          ["protocol_config", "", "PDA [\"protocol_config\"]"],
+          ["owner", "w", "Must equal intent.owner; receives the intent rent"],
+          ["intent", "w", "PDA [\"intent\", intent.owner, intent.intent_id LE]; funding_mode = 1 (WrongFundingMode); closed to owner"],
+          ["owner_spender", "w", "PDA [\"spender\", intent.owner, intent.escrow_mint]"],
+          ["escrow_mint", "", "Must equal intent.escrow_mint"],
+          ["owner_token_account", "w", "mint = escrow_mint, authority = intent.owner; the source of every transfer"],
+          ["destination_token_account", "w", "mint = escrow_mint, authority = intent.destination_owner"],
+          ["treasury_token_account", "w", "mint = escrow_mint, authority = protocol_config.treasury_token_owner"],
+          ["keeper_token_account", "w", "mint = escrow_mint, authority = keeper"],
+          ["token_program", "", "Token or Token-2022 program"],
+        ]}
+      />
+      <p>
+        Args: <C>ExecuteIntentArgsV0</C> (<C>spend_amount</C>, same rule). The token program lowers the
+        allowance by <C>spend_amount</C>; <C>reserved_total</C> drops by <C>max_spend_amount</C>. After
+        a partial fill the allowance is above <C>reserved_total</C> by the unspent part. That extra
+        allowance can only be used by this instruction for the owner&apos;s other open delegated
+        intents on the mint, each bounded by its own <C>max_spend_amount</C>; the owner&apos;s next
+        delegated create or revoke sets it back to <C>reserved_total</C>.
+      </p>
+
+      <H2 id="revoke_delegated_intent_v0">revoke_delegated_intent_v0</H2>
+      <p>
+        Owner cancels an Armed delegated intent. Subtracts its <C>max_spend_amount</C> from{" "}
+        <C>reserved_total</C> and 1 from <C>open_intents</C>, closes the intent to the owner, and, only
+        if the spender PDA is the token account&apos;s current delegate, sets the approval to the new{" "}
+        <C>reserved_total</C> with <C>ApproveChecked</C> (or clears it with <C>Revoke</C> when it is 0).
+        If another delegate holds the slot, the approval is left untouched. Not blocked by pause or
+        expiry. Emits <C>IntentRevokedV0</C> (<C>refund_amount = 0</C>) and{" "}
+        <C>OwnerSpenderUpdatedV0</C>. Discriminator <C>[34,203,222,246,60,233,210,233]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["owner", "w, s", "Must equal intent.owner (has_one); receives the intent rent"],
+          ["intent", "w", "PDA [\"intent\", owner, intent.intent_id LE]; funding_mode = 1 (WrongFundingMode); closed to owner"],
+          ["owner_spender", "w", "PDA [\"spender\", owner, intent.escrow_mint]"],
+          ["escrow_mint", "", "Must equal intent.escrow_mint"],
+          ["owner_token_account", "w", "mint = escrow_mint, authority = owner"],
+          ["token_program", "", "Token or Token-2022 program"],
+        ]}
+      />
+      <p>No args.</p>
+
+      <H2 id="expire_delegated_intent_v0">expire_delegated_intent_v0</H2>
+      <p>
+        Permissionless: once the cluster time is at or after <C>expires_at</C> (else{" "}
+        <C>IntentNotExpired</C>), anyone can close an Armed delegated intent to its owner and subtract
+        its <C>max_spend_amount</C> from <C>reserved_total</C> (and 1 from <C>open_intents</C>). Works
+        while paused. No tokens move, and the approval cannot change without the owner&apos;s
+        signature, so the allowance may stay above <C>reserved_total</C> until the owner&apos;s next
+        delegated create or revoke; it only serves the owner&apos;s remaining open delegated intents.
+        Emits <C>DelegatedIntentExpiredV0</C> and <C>OwnerSpenderUpdatedV0</C>. Discriminator{" "}
+        <C>[243,244,208,118,149,249,144,224]</C>.
+      </p>
+      <Accounts
+        rows={[
+          ["caller", "s", "Any key"],
+          ["owner", "w", "Must equal intent.owner; receives the intent rent"],
+          ["intent", "w", "PDA [\"intent\", intent.owner, intent.intent_id LE]; funding_mode = 1 (WrongFundingMode); closed to owner"],
+          ["owner_spender", "w", "PDA [\"spender\", intent.owner, intent.escrow_mint]"],
         ]}
       />
       <p>No args.</p>

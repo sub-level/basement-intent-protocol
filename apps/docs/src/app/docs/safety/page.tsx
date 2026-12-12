@@ -18,6 +18,17 @@ export default function SafetyPage() {
           checks.
         </li>
         <li>
+          <strong>Keep-in-wallet orders spend only what each order allows.</strong> In delegated mode
+          the owner&apos;s token account approves the owner&apos;s spender PDA (
+          <C>[&quot;spender&quot;, owner, mint]</C>). The program signs as that PDA only in{" "}
+          <C>execute_delegated_intent_v0</C>, for an Armed delegated intent whose owner and mint are the
+          spender&apos;s seeds, moving at most that intent&apos;s <C>max_spend_amount</C> from a token
+          account of that owner, to the intent&apos;s fixed destination owner and the fee accounts at
+          the intent&apos;s fixed rates. The spender tracks the sum of open delegated orders (
+          <C>reserved_total</C>), and every path that closes one (execute, revoke, expire) subtracts it.
+          Escrow-mode and delegated instructions each refuse the other mode (<C>WrongFundingMode</C>).
+        </li>
+        <li>
           <strong>Exact destination.</strong> The net payout goes to a token account owned by the{" "}
           <C>destination_owner</C> stored in the intent, for the escrow mint.
         </li>
@@ -71,6 +82,15 @@ export default function SafetyPage() {
           <strong>Owner exit.</strong> The owner can revoke an Armed intent at any time, including while
           the protocol is paused, and get the full escrow balance back. After expiry anyone can call{" "}
           <C>refund_expired_intent_v0</C>, which also works while paused and can only pay the owner.
+          Delegated intents have <C>revoke_delegated_intent_v0</C> and the permissionless{" "}
+          <C>expire_delegated_intent_v0</C>, both working while paused; their tokens never left the
+          wallet.
+        </li>
+        <li>
+          <strong>Smart-wallet owners.</strong> An intent&apos;s owner can be a program-derived address,
+          such as a Squads v4 vault: both funding modes are tested on localnet with a 1-of-1 Squads v4
+          multisig whose vault creates, revokes, and owns orders that fire. See{" "}
+          <a href="/docs/funding-modes#smart-wallets">smart wallets</a>.
         </li>
         <li>
           <strong>Fees fixed at create.</strong> Each intent stores the fee rates in force when it was
@@ -139,6 +159,16 @@ export default function SafetyPage() {
         <li>
           <strong>A price that moves back after the last confirmation.</strong> Execution does not read
           the market again. See the known limitations below.
+        </li>
+        <li>
+          <strong>Funds in a keep-in-wallet order.</strong> In delegated mode the tokens stay in the
+          owner&apos;s wallet. The program checks the balance only at create. If the owner spends them,
+          or another app replaces the approval (a token account has one delegate), the order cannot
+          fire (<C>DelegatedFundsUnavailable</C> or <C>DelegationMissing</C>) until the owner tops up or
+          re-approves. Expiry and partial fills can leave an allowance above what open orders reserve;
+          the program only uses it for the owner&apos;s remaining open delegated orders, and the
+          owner&apos;s next delegated create or revoke resets it. See{" "}
+          <a href="/docs/funding-modes">funding modes</a>.
         </li>
         <li>
           <strong>Keeper choice of amount.</strong> The keeper picks <C>spend_amount</C> anywhere from{" "}
