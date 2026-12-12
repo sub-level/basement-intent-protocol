@@ -477,3 +477,9 @@ export async function buildGroundedIntentProposal(
     },
   };
 }
+
+export { loadMcpServerConfig, SUPPORTED_CLUSTERS } from "./mcp/config";
+export type { McpServerConfig, SolanaCluster } from "./mcp/config";
+export { ToolRefusal } from "./mcp/errors";
+export { createBasementMcpServer, createToolDeps, runTool } from "./mcp/server";
+export type { ToolDeps, ToolOutput } from "./mcp/tools";

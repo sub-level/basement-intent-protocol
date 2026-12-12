@@ -13,10 +13,10 @@ Static wallet spending limits (Squads, Crossmint, Turnkey) only check **who** an
 1. **Non-Custodial Intent PDAs (`intent_vault`):** Users escrow SPL or Token-2022 tokens (e.g., USDC) with hard onchain rules: trigger asset, target price, minimum DEX pool liquidity, token security flags (mint authority, freeze authority, top-10 holder concentration), max spend ceiling, exact destination owner, and expiry.
 2. **Signed CoinGecko Market Proofs:** Keepers attach Ed25519-signed CoinGecko attestations bound to `(domain, program_id, intent_pubkey, asset_id_hash, price_e8, pool_liquidity_usd_e2, top10_holder_bps, security_flags, timestamp)`.
 3. **4 Fail-Safe Onchain Guardrails:**
-   - Rejects `price == 0`, stale proofs (>30s), future timestamps, and invalid/tampered Ed25519 signatures.
-   - Requires **2 spaced confirmations** (`confirmation_cooldown_secs`) + strictly increasing timestamps (`ReplayAttestation`) so 1-second glitches or replays cannot fire orders.
+   - Rejects `price == 0`, stale proofs (older than `max_attestation_age_secs`, 1–300 s; 30 s on devnet), future timestamps, and invalid/tampered Ed25519 signatures.
+   - Requires **spaced confirmations** (1–5 per intent, 2 by default; `confirmation_cooldown_secs` apart) + strictly increasing timestamps (`ReplayAttestation`) so 1-second glitches or replays cannot fire orders.
    - Enforces minimum DEX pool liquidity, revoked mint/freeze authority, and top-10 holder concentration caps directly in Rust.
-   - Enforces hard spend ceilings (`ExceedsMaxSpend`), exact fee splits (`u128` checked math), automatic unspent refunds, and 1-tx owner revoke with full rent return.
+   - Enforces hard spend ceilings (`ExceedsMaxSpend`), exact fee splits (`u128` checked math), automatic unspent refunds, and 1-tx owner revoke. Execute and revoke close both the escrow and the intent account, so all rent SOL goes back to the owner.
 
 ## Any CoinGecko Asset, No Registry
 
@@ -51,8 +51,8 @@ If WIF drops below $0.30 with $100k liquidity, spend up to 50 USDC on this PSA 1
   - `initialize_protocol_v0` / `update_protocol_v0` — global `ProtocolConfigV0` PDA (attester key, fee caps, pause switch).
   - `create_intent_v0` — validates `asset_id`, computes `asset_id_hash`, creates the `IntentV0` PDA + `escrow_token_account` PDA using **Token-2022 / SPL `token_interface`** and `transfer_checked`.
   - `record_tick_v0` — verifies the preceding Solana **Ed25519 precompile instruction** via `sysvar::instructions` and enforces all price, freshness, cooldown, liquidity, and token-security guardrails.
-  - `execute_intent_v0` — settles net funds to `destination_owner`, splits protocol + keeper fees, refunds unspent tokens, and closes the escrow returning rent SOL to the intent owner.
-  - `revoke_intent_v0` — instant 1-tx user cancel returning 100% of escrowed tokens + rent SOL.
+  - `execute_intent_v0` — settles net funds to `destination_owner`, splits protocol + keeper fees, refunds unspent tokens, and closes the escrow and the intent, returning their rent SOL to the intent owner.
+  - `revoke_intent_v0` — instant 1-tx user cancel returning 100% of escrowed tokens and closing the escrow and intent (rent SOL back to the owner).
 - **Events:** `IntentCreatedV0`, `IntentTickRecordedV0`, `IntentExecutedV0`, `IntentRevokedV0`, each carrying the intent pubkey and `asset_id`, so indexers can follow intents from logs.
 - **`IntentV0` layout:** every fixed-size field has a fixed offset; `asset_id` is stored last. `status` is at byte 215 (`INTENT_V0_STATUS_OFFSET` in the SDK), which the keeper's `scan` mode uses as a `getProgramAccounts` memcmp filter for Armed intents.
 - **SDK (`packages/sdk`):** `buildCreateIntentV0Instruction(owner, assetId, args, accounts)` builds the instruction without Anchor or the IDL so any wallet app can compose it into its own transaction; plus `parseAssetId`, `deriveIntentPda`, `deriveEscrowPda`, `COIN_ASSET_NEUTRAL_GUARDS`.
@@ -65,7 +65,7 @@ basement-intent-protocol/
 ├── programs/intent_vault/   # Solana Anchor program (Rust, Token-2022 compatible)
 ├── packages/sdk/            # asset id parsing, PDA helpers, create_intent_v0 builder, Ed25519 attestation builder
 ├── packages/attester/       # CoinGecko client (sol:/cg: snapshots, search) + Ed25519 signer
-├── packages/mcp-agent/      # Natural-language intent parser, CoinGecko name resolution + grounding
+├── packages/mcp-agent/      # MCP server (stdio, non-custodial) + natural-language parser, CoinGecko name resolution + grounding
 ├── packages/keeper/         # Keeper: step one intent or scan all Armed intents
 ├── apps/web/                # Next.js 15 live demo UI (Intent Builder, Markets, Guardrails)
 ├── scripts/devnet-init.ts   # initialize_protocol_v0 on devnet
@@ -102,13 +102,27 @@ npx tsx packages/mcp-agent/src/cli.ts "If NVDAx drops below \$160, spend up to 3
 npx tsx packages/keeper/src/cli.ts scan
 
 # 7. Devnet: deploy, then initialize the protocol config
-anchor deploy --provider.cluster devnet
+# Devnet only accepts sBPF v3 programs; needs Agave CLI 2.3+
+(cd programs/intent_vault && cargo build-sbf --tools-version v1.57 --arch v3)
+solana program deploy target/deploy/intent_vault.so --program-id 7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ -u devnet
 npx tsx scripts/devnet-init.ts
 
 # 8. Start the Next.js demo web app (http://localhost:3030)
 set -a && source .env && set +a
 pnpm --filter @basement-protocol/web dev
 ```
+
+## MCP Server
+
+`packages/mcp-agent` runs as an MCP server over stdio. It never holds a key: tools that change state return an unsigned transaction for the agent's own wallet to sign.
+
+Tools: `coingecko_quote`, `validate_asset_id`, `prepare_create_intent`, `get_intent`, `list_intents`, `prepare_revoke_intent`.
+
+```bash
+claude mcp add basement-intents -- node packages/mcp-agent/bin/basement-intent-mcp.cjs
+```
+
+Needs `SOLANA_RPC_URL`, `SOLANA_CLUSTER`, `COINGECKO_API_KEY` and the IDL from `anchor build` (or `INTENT_VAULT_IDL_PATH`). Docs: `apps/docs` → Developers → MCP agent.
 
 ## Built From 1 Dec 2026 Onwards
 

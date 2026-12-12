@@ -111,7 +111,7 @@ npx tsx packages/keeper/src/cli.ts scan
 `}
       />
       <p>
-        <C>tsx</C> is not a dependency of the repo; <C>npx</C> fetches it. See{" "}
+        <C>npx tsx</C> uses the copy installed with <C>packages/mcp-agent</C>. See{" "}
         <a href="/developers/attester-keeper">attester and keeper</a> for the env vars each one needs.
       </p>
     </Page>
