@@ -53,7 +53,7 @@ If WIF drops below $0.30 with $100k liquidity, spend up to 50 USDC on this PSA 1
 
 ## How Solana Is Used
 
-- **Anchor Program (`programs/intent_vault`, Program ID `7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ`):**
+- **Anchor Program (`programs/intent_vault`):** devnet `7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ` (the default build); mainnet-beta `Ec4DivaDiwGGTtnvkivTVswknNaGuuGC7dnhturQYrWZ` (cargo feature `mainnet`, `scripts/build-program.sh mainnet`; not deployed until `docs/runbooks/mainnet-launch.md` is run). Separate ids on purpose: attestations bind the program id, not the cluster.
   - `initialize_protocol_v0` / `update_protocol_v0`: global `ProtocolConfigV0` PDA (attester key, treasury owner, fee caps, max attestation age 1–60 s, pause switch). Initialize takes `program` + `program_data` and only accepts the upgrade authority (`UnauthorizedInitializer`); update only accepts the stored authority (`UnauthorizedAuthority`), changes the treasury owner, fees, max age, and pause (not the attester), and emits `ProtocolConfigUpdatedV0` with every updatable field before and after.
   - `propose_attester_v0` / `apply_attester_v0` / `cancel_attester_v0`: time-locked attester rotation through a `PendingAttesterV0` PDA (`["pending_attester", protocol_config]`). The authority proposes (eta = now + 3600 s; the all-zero key fails `InvalidPubkey`, the authority's key `AttesterIsAuthority`); anyone applies once the eta has passed (`AttesterRotationNotReady` before), which re-checks `AttesterIsAuthority`, sets the attester, and closes the PDA to the current authority; the authority can cancel. One rotation at a time.
   - `propose_authority_v0` / `accept_authority_v0` / `cancel_authority_transfer_v0`: two-step authority transfer through a `PendingAuthorityV0` PDA (`["pending_authority", protocol_config]`). One transfer at a time; the rent returns to the proposing authority. Before mainnet, move the authority to a multisig (e.g. Squads) this way.
@@ -84,6 +84,8 @@ basement-intent-protocol/
 ├── packages/keeper/         # Keeper: step one intent or scan all Armed intents
 ├── apps/web/                # Next.js 15 live demo UI (Intent Builder, Markets, Guardrails)
 ├── scripts/devnet-init.ts   # initialize_protocol_v0 on devnet; --rotate-attester proposes/applies the one-hour attester rotation
+├── scripts/mainnet-init.ts  # mainnet launch steps (init paused, authority to a Squads vault, pause via Squads); genesis-checked
+├── scripts/build-program.sh # per-cluster build (devnet | mainnet) that checks the program id inside the .so
 ├── tests/attester_sequence_store.ts # Attester sequence store (start at 1, persist, fail closed)
 ├── tests/intent_vault.ts    # Lifecycle, SDK builder parity, events, keeper scan filter
 ├── tests/keeper_plan.ts     # Keeper step plan (record, execute alone, skip) and confirmation mirror
@@ -132,9 +134,11 @@ npx tsx packages/keeper/src/cli.ts scan
 
 # 7. Devnet: deploy, then initialize the protocol config
 # Devnet only accepts sBPF v3 programs; needs Agave CLI 2.3+
-(cd programs/intent_vault && cargo build-sbf --tools-version v1.57 --arch v3)
-solana program deploy target/deploy/intent_vault.so --program-id 7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ -u devnet
+scripts/build-program.sh devnet   # or: (cd programs/intent_vault && cargo build-sbf --tools-version v1.57 --arch v3)
+solana program deploy target/deploy/intent_vault-devnet.so --program-id 7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ -u devnet
 npx tsx scripts/devnet-init.ts   # AUTHORITY_KEYPAIR_PATH must be the upgrade authority; the attester must be a different, dedicated key
+# Mainnet: follow docs/runbooks/mainnet-launch.md (scripts/build-program.sh mainnet, scripts/mainnet-init.ts;
+# both refuse a cluster whose genesis hash is not the expected one)
 
 # 8. Start the Next.js demo web app (http://localhost:3030)
 set -a && source .env && set +a
