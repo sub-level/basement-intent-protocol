@@ -4,7 +4,9 @@ use anchor_spl::token_interface::{
     TransferChecked,
 };
 
-use crate::constants::{BPS_DENOMINATOR, ESCROW_SEED, INTENT_SEED, PROTOCOL_CONFIG_SEED};
+use crate::constants::{
+    BPS_DENOMINATOR, ESCROW_SEED, FUNDING_MODE_ESCROW, INTENT_SEED, PROTOCOL_CONFIG_SEED,
+};
 use crate::errors::IntentError;
 use crate::intent_seeds;
 use crate::state::{IntentExecutedV0, IntentStatus, IntentV0, ProtocolConfigV0};
@@ -24,14 +26,16 @@ pub struct ExecuteIntentV0<'info> {
     )]
     pub protocol_config: Box<Account<'info, ProtocolConfigV0>>,
 
-    /// CHECK: Receives closed escrow token account rent; verified against `intent.owner`.
+    /// CHECK: Receives the closed intent and escrow token account rent; verified against `intent.owner`.
     #[account(mut, address = intent.owner)]
     pub owner: UncheckedAccount<'info>,
 
     #[account(
         mut,
+        close = owner,
         seeds = [INTENT_SEED, intent.owner.as_ref(), &intent.intent_id.to_le_bytes()],
         bump = intent.bump,
+        constraint = intent.funding_mode == FUNDING_MODE_ESCROW @ IntentError::WrongFundingMode,
     )]
     pub intent: Box<Account<'info, IntentV0>>,
 
@@ -83,17 +87,20 @@ pub struct ExecuteIntentV0<'info> {
     pub token_program: Interface<'info, TokenInterface>,
 }
 
-pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Result<()> {
-    let config = &ctx.accounts.protocol_config;
-    let intent = &ctx.accounts.intent;
-
+/// Every settlement guard `execute_intent_v0` and `execute_delegated_intent_v0` share: not paused,
+/// Armed, not expired, enough confirmations, a fresh last attestation, and `spend_amount` within
+/// the intent's floor and ceiling.
+pub(crate) fn require_executable(
+    config: &ProtocolConfigV0,
+    intent: &IntentV0,
+    spend_amount: u64,
+    now: i64,
+) -> Result<()> {
     require!(!config.paused, IntentError::ProtocolPaused);
     require!(
         intent.status == IntentStatus::Armed,
         IntentError::IntentNotArmed
     );
-
-    let now = Clock::get()?.unix_timestamp;
     require_gt!(intent.expires_at, now, IntentError::IntentExpired);
 
     // Require multi-read oracle confirmation threshold AND fresh final attestation.
@@ -112,22 +119,27 @@ pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Resu
     );
 
     // Enforce hard spend floor (anti-grief) and ceiling.
-    require_gt!(args.spend_amount, 0, IntentError::ZeroSpendAmount);
+    require_gt!(spend_amount, 0, IntentError::ZeroSpendAmount);
     require_gte!(
-        args.spend_amount,
+        spend_amount,
         intent.min_spend_amount,
         IntentError::BelowMinSpend
     );
     require_gte!(
         intent.max_spend_amount,
-        args.spend_amount,
+        spend_amount,
         IntentError::ExceedsMaxSpend
     );
+    Ok(())
+}
 
-    // Multiply before dividing in u128; narrow with try_into (never `as`).
-    let spend_u128 = u128::from(args.spend_amount);
+/// Splits `spend_amount` into `(protocol_fee, keeper_fee, net_destination_amount)` at the rates
+/// fixed on the intent at create. Multiply before dividing in u128; narrow with try_into (never
+/// `as`).
+pub(crate) fn settlement_amounts(intent: &IntentV0, spend_amount: u64) -> Result<(u64, u64, u64)> {
+    let spend_u128 = u128::from(spend_amount);
     let protocol_fee: u64 = spend_u128
-        .checked_mul(u128::from(config.protocol_fee_bps))
+        .checked_mul(u128::from(intent.protocol_fee_bps))
         .ok_or_else(|| error!(IntentError::MathOverflow))?
         .checked_div(BPS_DENOMINATOR)
         .ok_or_else(|| error!(IntentError::MathOverflow))?
@@ -135,7 +147,7 @@ pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Resu
         .map_err(|_| error!(IntentError::MathOverflow))?;
 
     let keeper_fee: u64 = spend_u128
-        .checked_mul(u128::from(config.keeper_fee_bps))
+        .checked_mul(u128::from(intent.keeper_fee_bps))
         .ok_or_else(|| error!(IntentError::MathOverflow))?
         .checked_div(BPS_DENOMINATOR)
         .ok_or_else(|| error!(IntentError::MathOverflow))?
@@ -145,10 +157,20 @@ pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Resu
     let total_fees = protocol_fee
         .checked_add(keeper_fee)
         .ok_or_else(|| error!(IntentError::MathOverflow))?;
-    let net_destination_amount = args
-        .spend_amount
+    let net_destination_amount = spend_amount
         .checked_sub(total_fees)
         .ok_or_else(|| error!(IntentError::MathOverflow))?;
+    Ok((protocol_fee, keeper_fee, net_destination_amount))
+}
+
+pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Result<()> {
+    let config = &ctx.accounts.protocol_config;
+    let intent = &ctx.accounts.intent;
+
+    let now = Clock::get()?.unix_timestamp;
+    require_executable(config, intent, args.spend_amount, now)?;
+    let (protocol_fee, keeper_fee, net_destination_amount) =
+        settlement_amounts(intent, args.spend_amount)?;
 
     let refund_amount = ctx
         .accounts
@@ -229,7 +251,7 @@ pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Resu
         )?;
     }
 
-    // Close escrow token account and return rent SOL to the intent owner.
+    // Close the escrow token account to the owner. Anchor closes `intent` to the owner on exit.
     close_account(CpiContext::new_with_signer(
         ctx.accounts.token_program.to_account_info(),
         CloseAccount {
@@ -240,7 +262,6 @@ pub fn handler(ctx: Context<ExecuteIntentV0>, args: ExecuteIntentArgsV0) -> Resu
         signer_seeds,
     ))?;
 
-    ctx.accounts.intent.status = IntentStatus::Executed;
     emit!(IntentExecutedV0 {
         intent: ctx.accounts.intent.key(),
         asset_id: ctx.accounts.intent.asset_id.clone(),

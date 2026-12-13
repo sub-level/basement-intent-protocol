@@ -1,0 +1,5 @@
+# Host toolchain for clippy, fmt and unit tests. The on-chain build uses cargo-build-sbf's own
+# platform-tools (v1.57, sBPF v3) and the IDL step pins nightly-2025-02-03; see README.
+[toolchain]
+channel = "1.84.0"
+components = ["clippy", "rustfmt"]

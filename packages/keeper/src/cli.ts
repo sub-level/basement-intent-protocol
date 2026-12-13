@@ -6,6 +6,7 @@ import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import {
   CoinGeckoAttesterClient,
   loadCoinGeckoConfigFromEnv,
+  loadSequenceStoreFromEnv,
 } from "@basement-protocol/attester";
 import type { IntentVault } from "../../../target/types/intent_vault";
 import { evaluateAndStepIntent, KeeperContext, scanAndStepArmedIntents } from "./index";
@@ -45,11 +46,16 @@ async function main() {
   const idl = JSON.parse(readFileSync(idlPath, "utf8")) as IntentVault;
   const program = new anchor.Program<IntentVault>(idl, provider);
 
+  // One process per sequence store: refuse to start while another live process holds its lock.
+  const sequenceStore = loadSequenceStoreFromEnv();
+  sequenceStore.lock();
+
   const ctx: KeeperContext = {
     provider,
     program,
     coingecko: new CoinGeckoAttesterClient(loadCoinGeckoConfigFromEnv()),
     attesterKeypair,
+    sequenceStore,
     keeperKeypair,
   };
 

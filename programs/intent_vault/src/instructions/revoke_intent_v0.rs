@@ -4,7 +4,7 @@ use anchor_spl::token_interface::{
     TransferChecked,
 };
 
-use crate::constants::{ESCROW_SEED, INTENT_SEED};
+use crate::constants::{ESCROW_SEED, FUNDING_MODE_ESCROW, INTENT_SEED};
 use crate::errors::IntentError;
 use crate::intent_seeds;
 use crate::state::{IntentRevokedV0, IntentStatus, IntentV0};
@@ -16,9 +16,11 @@ pub struct RevokeIntentV0<'info> {
 
     #[account(
         mut,
+        close = owner,
         seeds = [INTENT_SEED, owner.key().as_ref(), &intent.intent_id.to_le_bytes()],
         bump = intent.bump,
         has_one = owner,
+        constraint = intent.funding_mode == FUNDING_MODE_ESCROW @ IntentError::WrongFundingMode,
     )]
     pub intent: Account<'info, IntentV0>,
 
@@ -74,6 +76,7 @@ pub fn handler(ctx: Context<RevokeIntentV0>) -> Result<()> {
         )?;
     }
 
+    // Close the escrow token account to the owner. Anchor closes `intent` to the owner on exit.
     close_account(CpiContext::new_with_signer(
         ctx.accounts.token_program.to_account_info(),
         CloseAccount {
@@ -84,7 +87,6 @@ pub fn handler(ctx: Context<RevokeIntentV0>) -> Result<()> {
         signer_seeds,
     ))?;
 
-    ctx.accounts.intent.status = IntentStatus::Revoked;
     emit!(IntentRevokedV0 {
         intent: ctx.accounts.intent.key(),
         asset_id: ctx.accounts.intent.asset_id.clone(),

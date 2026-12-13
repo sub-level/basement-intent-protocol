@@ -30,7 +30,7 @@ pub enum IntentError {
     StaleAttestation,
     #[msg("Attestation timestamp is too far in the future")]
     FutureAttestation,
-    #[msg("Attestation timestamp must be strictly greater than last tick")]
+    #[msg("Attestation timestamp must be strictly greater than the last tick or the intent creation time")]
     ReplayAttestation,
     #[msg("Confirmation cooldown has not elapsed since last tick")]
     CooldownNotElapsed,
@@ -74,4 +74,44 @@ pub enum IntentError {
     InvalidCoinGeckoAssetId,
     #[msg("cg: intents must set min_pool_liquidity_usd_e2=0, max_top10_holder_bps=10000, reject_mint_authority=false, reject_freeze_authority=false")]
     CoinAssetGuardsNotNeutral,
+    #[msg("Only the program upgrade authority can initialize the protocol")]
+    UnauthorizedInitializer,
+    #[msg("Escrow mint has the Token-2022 TransferFeeConfig extension")]
+    MintTransferFeeNotSupported,
+    #[msg("Escrow mint has the Token-2022 TransferHook extension")]
+    MintTransferHookNotSupported,
+    #[msg("Escrow mint has the Token-2022 PermanentDelegate extension")]
+    MintPermanentDelegateNotSupported,
+    #[msg("Confirmation cooldown must be >= 10 seconds when more than 1 confirmation is required")]
+    CooldownTooShort,
+    #[msg("Confirmation cooldown must be <= 86400 seconds")]
+    CooldownTooLong,
+    #[msg("Spaced confirmations cannot all fit before the intent expires")]
+    CooldownExceedsExpiry,
+    #[msg("Attestation sequence must be greater than the intent's last sequence")]
+    StaleSequence,
+    #[msg("Signer is not the protocol authority")]
+    UnauthorizedAuthority,
+    #[msg("Signer is not the proposed new authority")]
+    UnauthorizedPendingAuthority,
+    #[msg("Attestation source_updated_at must be <= its timestamp")]
+    InvalidSourceTimestamp,
+    #[msg("Intent has not expired yet")]
+    IntentNotExpired,
+    #[msg("Escrow mint Token-2022 extension data could not be parsed")]
+    UnsupportedMintExtension,
+    #[msg("Attester rotation delay has not elapsed")]
+    AttesterRotationNotReady,
+    #[msg("Attester must not be the protocol authority")]
+    AttesterIsAuthority,
+    #[msg("Intent's funding mode does not match this instruction (escrow vs delegated)")]
+    WrongFundingMode,
+    #[msg("Owner token account balance is below the intent's max spend amount")]
+    InsufficientOwnerBalance,
+    #[msg("Owner token account does not approve the owner spender PDA for the spend amount")]
+    DelegationMissing,
+    #[msg("Owner token account balance is below the spend amount")]
+    DelegatedFundsUnavailable,
+    #[msg("Owner token account is not the owner's associated token account for this mint and token program")]
+    OwnerTokenAccountNotAta,
 }

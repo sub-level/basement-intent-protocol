@@ -30,6 +30,13 @@ export interface MarketSnapshot {
   securityFlags: number;
   gtScore: number | null;
   observedAtSecs: number;
+  /**
+   * Unix seconds when CoinGecko last updated the price. `cg:`: `/simple/price` `last_updated_at`.
+   * `sol:`: the onchain token endpoint reports no price update time, so this is the fetch time
+   * (`observedAtSecs`) and `sourceUpdatedAtIsFetchTime` is true.
+   */
+  sourceUpdatedAtSecs: number;
+  sourceUpdatedAtIsFetchTime: boolean;
   source: "coingecko_onchain_solana" | "coingecko_market";
 }
 
@@ -235,6 +242,9 @@ export class CoinGeckoAttesterClient {
     const top10Pct = top10Raw != null && Number.isFinite(Number(top10Raw)) ? Number(top10Raw) : 100;
     const top10HolderBps = Math.min(10_000, Math.max(0, Math.round(top10Pct * 100)));
 
+    // The onchain token endpoint carries no price update time: the fetch time stands in for it.
+    const observedAtSecs = Math.floor(Date.now() / 1000);
+
     let securityFlags = 0;
     if (mintAuthorityActive) securityFlags |= FLAG_MINT_AUTHORITY_ACTIVE;
     if (freezeAuthorityActive) securityFlags |= FLAG_FREEZE_AUTHORITY_ACTIVE;
@@ -253,7 +263,9 @@ export class CoinGeckoAttesterClient {
       freezeAuthorityActive,
       securityFlags,
       gtScore: info.gt_score ?? null,
-      observedAtSecs: Math.floor(Date.now() / 1000),
+      observedAtSecs,
+      sourceUpdatedAtSecs: observedAtSecs,
+      sourceUpdatedAtIsFetchTime: true,
       source: "coingecko_onchain_solana",
     };
   }
@@ -270,9 +282,9 @@ export class CoinGeckoAttesterClient {
     const assetId = coingeckoCoinAssetId(coingeckoId);
     parseAssetId(assetId);
     const res = await this.getJson<
-      Record<string, { usd?: number; usd_24h_vol?: number }>
+      Record<string, { usd?: number; usd_24h_vol?: number; last_updated_at?: number }>
     >(
-      `/simple/price?ids=${encodeURIComponent(coingeckoId)}&vs_currencies=usd&include_24hr_vol=true&precision=full`
+      `/simple/price?ids=${encodeURIComponent(coingeckoId)}&vs_currencies=usd&include_24hr_vol=true&include_last_updated_at=true&precision=full`
     );
 
     const entry = Object.hasOwn(res, coingeckoId) ? res[coingeckoId] : undefined;
@@ -283,6 +295,15 @@ export class CoinGeckoAttesterClient {
     if (priceE8.isZero()) {
       throw new Error(`CoinGecko USD price for ${assetId} rounds to zero at 1e-8`);
     }
+    // Fail closed: without CoinGecko's update time the program cannot tell a stale price.
+    if (
+      typeof entry.last_updated_at !== "number" ||
+      !Number.isSafeInteger(entry.last_updated_at) ||
+      entry.last_updated_at <= 0
+    ) {
+      throw new Error(`CoinGecko returned no last_updated_at for ${assetId}`);
+    }
+    const observedAtSecs = Math.floor(Date.now() / 1000);
 
     return {
       assetId,
@@ -298,7 +319,11 @@ export class CoinGeckoAttesterClient {
       freezeAuthorityActive: false,
       securityFlags: 0,
       gtScore: null,
-      observedAtSecs: Math.floor(Date.now() / 1000),
+      observedAtSecs,
+      // CoinGecko's clock can run a little ahead of ours; never attest an update after the
+      // observation (the program requires source_updated_at <= timestamp).
+      sourceUpdatedAtSecs: Math.min(entry.last_updated_at, observedAtSecs),
+      sourceUpdatedAtIsFetchTime: false,
       source: "coingecko_market",
     };
   }

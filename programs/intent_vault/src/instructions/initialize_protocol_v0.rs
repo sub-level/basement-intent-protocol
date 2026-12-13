@@ -4,6 +4,7 @@ use crate::constants::{
     MAX_ATTESTATION_AGE_LIMIT_SECS, MAX_KEEPER_FEE_BPS, MAX_PROTOCOL_FEE_BPS, PROTOCOL_CONFIG_SEED,
 };
 use crate::errors::IntentError;
+use crate::program::IntentVault;
 use crate::state::ProtocolConfigV0;
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
@@ -15,6 +16,8 @@ pub struct InitializeProtocolArgsV0 {
     pub max_attestation_age_secs: i64,
 }
 
+/// Only the program's upgrade authority can create `ProtocolConfigV0`, so nobody can front-run the
+/// deployer between deploy and initialize and install their own attester.
 #[derive(Accounts)]
 pub struct InitializeProtocolV0<'info> {
     #[account(mut)]
@@ -28,6 +31,15 @@ pub struct InitializeProtocolV0<'info> {
         bump,
     )]
     pub protocol_config: Account<'info, ProtocolConfigV0>,
+
+    #[account(constraint = program.programdata_address()? == Some(program_data.key()))]
+    pub program: Program<'info, IntentVault>,
+
+    #[account(
+        constraint = program_data.upgrade_authority_address == Some(authority.key())
+            @ IntentError::UnauthorizedInitializer
+    )]
+    pub program_data: Account<'info, ProgramData>,
 
     pub system_program: Program<'info, System>,
 }

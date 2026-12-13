@@ -4,12 +4,34 @@ pub const PROTOCOL_CONFIG_SEED: &[u8] = b"protocol_config";
 /// Seed prefix for a user's `IntentV0` PDA: `["intent", owner, intent_id_le]`.
 pub const INTENT_SEED: &[u8] = b"intent";
 
+/// Seed prefix for the `PendingAuthorityV0` PDA: `["pending_authority", protocol_config]`.
+pub const PENDING_AUTHORITY_SEED: &[u8] = b"pending_authority";
+
+/// Seed prefix for the `PendingAttesterV0` PDA: `["pending_attester", protocol_config]`.
+pub const PENDING_ATTESTER_SEED: &[u8] = b"pending_attester";
+
+/// Delay (seconds, 3_600 = 1 hour) between `propose_attester_v0` and the earliest
+/// `apply_attester_v0`. A compromised authority cannot swap in its own price signer instantly:
+/// keepers, owners, and monitors get an hour to see the `AttesterRotationProposedV0` event and
+/// revoke. Pausing stays instant for emergencies.
+pub const ATTESTER_ROTATION_DELAY_SECS: i64 = 3_600;
+
 /// Seed prefix for an intent's token escrow PDA: `["escrow", intent_pubkey]`.
 pub const ESCROW_SEED: &[u8] = b"escrow";
 
+/// Seed prefix for an owner's delegated-mode token delegate `OwnerSpenderV0`:
+/// `["spender", owner, mint]`.
+pub const SPENDER_SEED: &[u8] = b"spender";
+
+/// `IntentV0.funding_mode`: `max_spend_amount` is escrowed in the intent's token account at create.
+pub const FUNDING_MODE_ESCROW: u8 = 0;
+/// `IntentV0.funding_mode`: tokens stay in the owner's token account until the order fires; the
+/// owner's `OwnerSpenderV0` is the approved delegate.
+pub const FUNDING_MODE_DELEGATED: u8 = 1;
+
 /// Domain separator prefixed to every Ed25519 CoinGecko attestation message.
 /// Prevents cross-protocol or cross-purpose signature reuse.
-pub const ATTESTATION_DOMAIN: &[u8] = b"BASEMENT_INTENT_V0";
+pub const ATTESTATION_DOMAIN: &[u8] = b"BASEMENT_INTENT_V1";
 
 /// Basis points denominator (10_000 bps = 100.00%).
 pub const BPS_DENOMINATOR: u128 = 10_000;
@@ -20,8 +42,9 @@ pub const MAX_PROTOCOL_FEE_BPS: u16 = 100;
 /// Hard keeper fee ceiling: 50 bps = 0.50%.
 pub const MAX_KEEPER_FEE_BPS: u16 = 50;
 
-/// Hard upper bound for `max_attestation_age_secs` (5 minutes).
-pub const MAX_ATTESTATION_AGE_LIMIT_SECS: i64 = 300;
+/// Hard upper bound for `max_attestation_age_secs` (60 seconds). Execute re-checks that the last
+/// confirmation is no older than this, so it bounds how stale the trigger can be at settlement.
+pub const MAX_ATTESTATION_AGE_LIMIT_SECS: i64 = 60;
 
 /// Allowed forward clock skew between attester wall clock and Solana cluster clock (15 seconds).
 pub const MAX_FUTURE_SKEW_SECS: i64 = 15;
@@ -35,11 +58,24 @@ pub const MAX_CONFIRMATIONS: u8 = 5;
 pub const MAX_CONFIRMATION_WINDOW_MULTIPLIER: i64 = 10;
 pub const MIN_CONFIRMATION_WINDOW_SECS: i64 = 60;
 
+/// Minimum `confirmation_cooldown_secs` (seconds) when `required_confirmations > 1`: readings closer
+/// than 10 s apart sample the same CoinGecko refresh, so they would not be independent confirmations.
+pub const MIN_CONFIRMATION_COOLDOWN_SECS: i64 = 10;
+
+/// Maximum `confirmation_cooldown_secs` (86_400 s = 1 day). Bounds `cooldown * 10` (the stale
+/// window) far below `i64::MAX`.
+pub const MAX_CONFIRMATION_COOLDOWN_SECS: i64 = 86_400;
+
 /// Fixed serialized byte length of the signed Ed25519 attestation payload:
 /// 18 (domain) + 32 (program_id) + 32 (intent) + 32 (asset_id_hash)
 /// + 8 (price_e8) + 8 (pool_liquidity_usd_e2) + 2 (top10_holder_bps)
-/// + 1 (security_flags) + 8 (timestamp) = 141 bytes.
-pub const ATTESTATION_MESSAGE_LEN: usize = 141;
+/// + 1 (security_flags) + 8 (timestamp) + 8 (sequence) + 8 (source_updated_at) = 157 bytes.
+pub const ATTESTATION_MESSAGE_LEN: usize = 157;
+
+/// Maximum age (seconds, 900 = 15 minutes) of CoinGecko's own update time for the attested price,
+/// measured against the cluster clock. An older source is a miss (`SourceStale`): a fresh signature
+/// over a price CoinGecko stopped updating is not a fresh reading.
+pub const MAX_SOURCE_AGE_SECS: i64 = 900;
 
 /// Security flag bitmasks packed into `security_flags: u8`.
 pub const FLAG_MINT_AUTHORITY_ACTIVE: u8 = 0b0000_0001;
