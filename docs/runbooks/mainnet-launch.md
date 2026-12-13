@@ -242,13 +242,39 @@ Check: `show` prints `authority: <VAULT>` and `pendingAuthority: null`.
 
 ## 9. Move the upgrade authority to the vault (D signs, one time)
 
+**Do this only after step 8 has finished.** A wrong address here (the multisig account instead of
+its vault, a typo, another multisig's vault) can never sign an upgrade again: the program becomes
+un-upgradeable for good. So the address is never typed. Do NOT use
+`solana program set-upgrade-authority --skip-new-upgrade-authority-signer-check` by hand.
+
 ```bash
-solana program set-upgrade-authority Ec4DivaDiwGGTtnvkivTVswknNaGuuGC7dnhturQYrWZ \
-  --new-upgrade-authority <VAULT> --skip-new-upgrade-authority-signer-check \
-  --keypair ~/.config/basement/mainnet/deployer.json -u $RPC
-solana program show Ec4DivaDiwGGTtnvkivTVswknNaGuuGC7dnhturQYrWZ -u $RPC   # Authority: <VAULT>
-solana transaction-history $(solana-keygen pubkey ~/.config/basement/mainnet/deployer.json) -u $RPC --limit 1   # the CLI prints no signature; record this one
+npx tsx scripts/mainnet-init.ts set-upgrade-authority --multisig <MULTISIG>
 ```
+
+The command (env as in step 6; `AUTHORITY_KEYPAIR_PATH` = D):
+
+1. reads ProtocolConfigV0 and refuses while an authority transfer is still pending;
+2. checks `<MULTISIG>` exists, is owned by Squads v4 and decodes as a multisig, derives its
+   vault (index 0), refuses if that vault is the multisig address itself, and refuses unless the
+   vault IS the protocol authority, i.e. the vault that already signed `accept_authority_v0` in
+   step 8;
+3. refuses unless the current upgrade authority is D;
+4. prints the program id, ProgramData, multisig, vault, current and new upgrade authority;
+5. asks you to type the vault's last 8 characters (non-interactive:
+   `--yes-i-checked <full vault address>`); anything else sends nothing;
+6. sends the loader's `SetAuthority` instruction, re-reads ProgramData, and prints the signature
+   only once the upgrade authority reads back as the vault. Running it again prints
+   `upgrade_authority_already_vault`.
+
+Check independently:
+
+```bash
+solana program show Ec4DivaDiwGGTtnvkivTVswknNaGuuGC7dnhturQYrWZ -u $RPC   # Authority: <VAULT>
+```
+
+The rehearsal ran it with every refusal (vault passed as `--multisig`, another real multisig, a
+wrong `--yes-i-checked`, a wrong typed confirmation, before step 8, while the transfer was
+pending) before the real transfer: see the rehearsal record.
 
 Prove the old key no longer can upgrade. The upgrade itself costs nothing (it fails in
 simulation: `Incorrect upgrade authority provided`), but it needs a written buffer, which locks
@@ -277,10 +303,18 @@ MEMBER_KEYPAIR_PATH=<M1 keypair> npx tsx scripts/mainnet-init.ts squads-execute 
 npx tsx scripts/mainnet-init.ts show   # paused: false, authority: <VAULT>
 ```
 
-## 11. Keeper and the Basement API
+## 11. Keeper and the Basement API (in this order)
 
-1. Fund K with 0.25 SOL. K's USDC token account is opened by the keeper on the first fire.
-2. Fly secrets for the API (`flyctl secrets set ... -a basement-api`; the founder does this):
+The API flag `market.buy_when` is shared with the devnet beta and may already be ON in
+production. Setting the mainnet secrets restarts the API on mainnet, so whatever the flag says at
+that moment goes live. Hence the order:
+
+1. **Close the gate first.** Before ANY `INTENTS_MAINNET_*` secret or `INTENTS_CLUSTER=mainnet`
+   is set: either turn `market.buy_when` OFF (admin), or set `MARKET_BUY_WHEN_PROFILES` to the
+   founder's profile UUID only. Check `GET /market/buy-config` from a second, non-founder account
+   shows no `buy_when`.
+2. Fund K with 0.25 SOL. K's USDC token account is opened by the keeper on the first fire.
+3. Set the Fly secrets for the API (`flyctl secrets set ... -a basement-api`; the founder does this):
 
    | Name | Value |
    |---|---|
@@ -293,13 +327,21 @@ npx tsx scripts/mainnet-init.ts show   # paused: false, authority: <VAULT>
    The USDC mint is fixed in the API: `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` (6 decimals,
    SPL Token). After setting the attester secret on Fly, move `attester.json` off the laptop (offline
    backup only).
-3. Follow the API's go-live checklist (flag, geofence, one $1 order and its cancel).
+4. **One test order, founder only** (flag on with the pilot list holding only the founder's UUID).
+   The server requires max spend >= the slab's listed price, so a $1 order only works on a slab
+   listed at $1 or less. Pick the cheapest slab, set a target far from the current price so it
+   can never fire, sign, check it in the app and on the explorer (keep-in-wallet: the USDC stays
+   in the wallet, the spender PDA is approved for that amount), then cancel it and check the
+   approval is back to 0. It costs only network fees; the rent comes back on cancel.
+5. **Then open it:** unset `MARKET_BUY_WHEN_PROFILES` and turn `market.buy_when` ON (the
+   geofence still applies). Follow the API's go-live checklist for the rest.
 
 ## Emergency: pause, kill switches, rollback
 
-- **Fastest stop (seconds, one person):** turn the Basement flag off (admin). The keeper stops
-  signing and the app hides Buy when. Orders stay Armed on-chain; owners can still cancel, and the
-  USDC never left their wallets (keep-in-wallet orders).
+- **Instant stop (seconds, one person): turn `market.buy_when` OFF** (admin). The keeper stops
+  signing and the app hides Buy when. This is the first thing to do in any incident: the protocol
+  pause below needs two Squads signatures. Orders stay Armed on-chain; owners can still cancel,
+  and the USDC never left their wallets (keep-in-wallet orders).
 - **Protocol pause (2 of 3 signatures):** `squads-propose-pause --paused true`, approve, execute.
   Owners can still revoke and expired orders can still be closed while paused.
 - **Bad attester key:** pause first, then rotate (`propose_attester_v0` through the vault, then

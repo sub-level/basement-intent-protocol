@@ -42,7 +42,7 @@ builds differ only where the program id is compiled in.
 | 8 execute with 1 of 2 | M3 | refused: `Invalid proposal status` | none |
 | 8 `squads-approve` #1 | M2 | 2 of 2 | `4GAX3yH1M9FX9oLasH2z3SH9g8wj1YgsbhPcbkq3sNnCErjHA2hnAWZHJBh2xtMAXEM6syw5eeaK9YFuxhNiLDKc` |
 | 8 `squads-execute` #1 (`accept_authority_v0` signed by the vault) | M3 | `authority = vault`, no pending transfer | `PzxgNw99JUw4UNsaS67uYuFgau8XZRXvHhNN8TzeZ8tc9i1pz7GYcbRPVA9ghwRvKDFxobzNfM4UWTbtV9zRXgp` |
-| 9 `set-upgrade-authority` to the vault | D | `solana program show`: Authority = vault | `2R9ew3gMDVXC7kAjz6zx2wLxbacET85quZMSqbhBeMUi6Qyq7DXcJVzcaLzqVGp8TuSgcN4tmt9rbJAs7vgiHN2d` |
+| 9 `solana program set-upgrade-authority` to the vault (hand-typed address; superseded by the scripted command, see "Rehearsal 2") | D | `solana program show`: Authority = vault | `2R9ew3gMDVXC7kAjz6zx2wLxbacET85quZMSqbhBeMUi6Qyq7DXcJVzcaLzqVGp8TuSgcN4tmt9rbJAs7vgiHN2d` |
 | 9 upgrade with the old key | D | **refused**: `Incorrect upgrade authority provided` (in simulation, no fee) | none |
 | 9 close the proof buffer `7sh1R2zT...NMTA` | D | 1.533456 SOL back | `R5UaVnZsVd6fDZCGvg3M1r3KzFTW93QC6yh7z5S3bRbdVn2jrj4VoMJzatqXYYMX13u5fUw2NxoTfPJziaLHSin` |
 | 10 `squads-propose-pause --paused false` (vault tx #2) | M1 | 1 of 2 | `4gDL8Y39zmGxRe1Ey1o2f3RZNiRZM2oz81SZatDVXCXEZ2WAD38X9V4zmyW9V37n1c41TgxzrjHCQwU3pHewsCy2`, `2AnmpZNyPtkeCs2miYuge5fwauyb1zjSx6ickiQwvSLKwN8LV7ECTouCE5iux59beYdPCWzdYGZUKLXnjbWEBdcD`, `3fvAHUNqo3MSLe3x3KMmk7HcAtq9bz2PtZU31ZxLLZGF4tUab9axR3NZjSRCy1jDPSizPck5aekW5JzYn2wLxdWR` |
@@ -83,9 +83,42 @@ rehearsal program stays deployed on devnet, controlled by the rehearsal vault, a
 2. `--use-rpc` only with a paid RPC; the public endpoint rate-limited the ~600 buffer writes.
    Resuming with `--buffer <address>` works and needs only the buffer authority.
 3. The deploy needs about 1x the ProgramData rent, not 2x; the SOL table now uses measured numbers.
-4. `solana program set-upgrade-authority` prints no signature; record it with
-   `solana transaction-history`.
+4. `solana program set-upgrade-authority` prints no signature. Moot now: step 9 is the scripted
+   `mainnet-init.ts set-upgrade-authority`, which prints it (review follow-up, rehearsal 2).
 5. The refused-upgrade proof fails in simulation (no fee) but needs a 1.53 SOL buffer until closed.
+
+## Rehearsal 2: the scripted upgrade-authority transfer (review follow-up)
+
+Step 9 is now `mainnet-init.ts set-upgrade-authority --multisig <MULTISIG>` (the vault is derived
+and must already be the protocol authority; never typed). Re-run on a second fresh throwaway
+program, same throwaway role keys, a new 2-of-3 multisig:
+
+| | |
+|---|---|
+| Program | `9TT8nnGtnu1PHR4tY3E34mAQMksc9KUStt1VzdVLqWbE` (sha256 `d26a2ca5680da650391c419383cb6c519ebc6102f8a052ff1c37000bd021a798`) |
+| ProgramData | `FDGn8oqm5yKiZKuNtCxKkaZrcxpGHFAwKYAohuPUiMnU` |
+| Multisig / vault | `4frGRGL3esZmq4h9dkvGxtkgYxbb3C8dpsD7bXj7iTZJ` / `5NBq5XjMfMBpHXuTiCZWKtvyoSnLqQxsB2HwrN7dmqhd` |
+
+| Step | Result | Signature |
+|---|---|---|
+| 5 deploy (TPU, no `--use-rpc`) | deployed | `4TueWGv8xYzjRGfGAdMJcfDA2Vyg5db284Yg3WWgrwgbpmk7yec2vDkmcrsSLK6kiSgF7zrC2hsv7dQwjJrakJcD` |
+| 6 init (paused) | `initialized_paused` | `3Jr9thrpG91VjRVcw2NejrNiFVfydBwCHB2qTNjiyJKv352jchLGpHaCVtG5RSkS1Qm6ZgfP86zcUKSewUCh97Sg` |
+| 7 Squads create 2 of 3 | | `4XCpDqF371WxWjg76c3FyDKMrW9Czi2dfQG47CFwWLotBVp8c4QLuvYVtJdpfZtvHTo3JXY2srMFqZK8xdUqzNuC` |
+| 9 refusal R0, before step 8 | `Vault 5NBq... of multisig 4frG... is not the protocol authority (y5Lc...); wrong --multisig, or step 8 is not done` | none |
+| 8 propose authority | | `jSDCK4LLtFhKnNPS63edZ3CoS6v2EjW11yaFKhvPzGTpwJ5WvUaVRepf98Ysc9at4EZ5LZhn81cxgen3NvHSXiy` |
+| 9 refusal R1, transfer pending | `An authority transfer is still pending; finish step 8 (the Squads accept) first` | none |
+| 8 vault tx #1 + proposal + M1 approval | 1 of 2 | `ixDs8jUtTAMpK3UE2H45hSNLt3fDGTvT3wnUexTciMWLRc8tRemWfZUgmaNPd9PRLRwp3cMVkjSnqALw5sTZMBK`, `bpczAZukErr8ZJPjeoXSHd8Se3LE7wgUrF3QX5WvT4AWNryHWVvDAoZvu1AQcXjHPkdCefJkU2LQC6D8RuQXep9`, `2JkfdECLcHyZGEaC75JWCQ5zkoV7UxGzwJ6dKNYuckyVvjEpar1NjcEPh3cme1snDYQAHt4fxNVRMGdTb9X2vTw5` |
+| 8 M2 approves | 2 of 2 | `5FR4nvuJFEYQ84xN8SrCGyeDTv6GMj9MVCUc9HepjGPjttrLZuUeAXJFAdw3TN55KS2Q6d7oKxxYQro7Bj9fQc8A` |
+| 8 M3 executes `accept_authority_v0` | authority = vault | `3rFuoomen73BBqHVqP4WeEwYWeaaufKGwF8V4farW2hwLwBUC5fbf2gqNyE4zap725v6ggD5QKTP12MjMc5BgCaJ` |
+| 9 refusal R2, the vault passed as `--multisig` | `--multisig 5NBq... does not exist (a vault with no SOL looks like this: pass the MULTISIG account, not the vault)` (a funded vault is refused as not owned by Squads v4) | none |
+| 9 refusal R3, another real Squads multisig (rehearsal 1's `EkfTn26t...`) | `Vault DKDq65Ct... of multisig EkfTn26t... is not the protocol authority (5NBq...)` | none |
+| 9 refusal R4, `--yes-i-checked <multisig>` | `--yes-i-checked must be the full vault address 5NBq...; nothing sent` | none |
+| 9 refusal R5, interactive, typed the multisig's last 8 | `Confirmation did not match; nothing sent`; upgrade authority still D | none |
+| 9 `set-upgrade-authority --multisig 4frG...`, typed `rN7dmqhd` | printed the plan, sent `SetAuthority`, re-read ProgramData: authority = vault | `L8Mx9APH5eFFjyAhB6qtfLWF9JJktSYhCiWqpz65j2apq97N6kGcsC7ej6b5zSHF5ED8FYfh7Ds6iqGcB78sUKg` |
+| 9 run again | `upgrade_authority_already_vault`; `solana program show`: Authority = `5NBq...` | none |
+
+Leftover D SOL went back to the devnet wallet
+(`5zmvSsDwUaZ3B7DjTHdttq7NG8rG9PpD9Vo7BPyR5vbnsJRM66aeA1itRh37TKd58AYY8ynnbyv15GJb6f1HQDWs`).
 
 ## Checks run on the same commit
 

@@ -23,6 +23,12 @@
  *                                                [update_protocol_v0 { paused }] + proposal + approval
  *   squads-approve --multisig <pda> --index <n>  MEMBER_KEYPAIR_PATH (another member)
  *   squads-execute --multisig <pda> --index <n>  MEMBER_KEYPAIR_PATH (any member; pays the fee)
+ *   set-upgrade-authority --multisig <pda> [--yes-i-checked <full vault>]
+ *                                                AUTHORITY_KEYPAIR_PATH (the current upgrade
+ *                                                authority). Hands the upgrade authority to the
+ *                                                Squads vault that ALREADY holds the protocol
+ *                                                authority (step 8); the target is derived and
+ *                                                checked, never typed.
  *
  * Env:
  *   SOLANA_RPC_URL            mainnet-beta RPC (genesis-checked)
@@ -36,6 +42,7 @@
  */
 import { readFileSync } from "fs";
 import { homedir } from "os";
+import { createInterface } from "readline/promises";
 import { resolve } from "path";
 import * as anchor from "@coral-xyz/anchor";
 import { BN } from "@coral-xyz/anchor";
@@ -412,7 +419,113 @@ async function squadsExecute(): Promise<void> {
   print("squads_executed", { transactionIndex: transactionIndex.toString(), signature });
 }
 
+/** Squads v4 program (same id on mainnet and devnet). */
+const SQUADS_V4_PROGRAM_ID = new PublicKey("SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf");
+
+/**
+ * Hands the upgrade authority to the Squads vault, with every way to get the address wrong
+ * checked first. A wrong address here (e.g. the multisig account instead of its vault) can never
+ * sign an upgrade again, so the target is never typed: it is derived from `--multisig` and must
+ * equal the protocol authority that the vault already proved it controls (step 8).
+ */
+async function setUpgradeAuthority(): Promise<void> {
+  const { connection, programId, idl } = await connect();
+  const authority = loadKeypair("AUTHORITY_KEYPAIR_PATH");
+  const multisigPda = new PublicKey(flag("--multisig"));
+
+  // (a) The protocol authority, after a COMPLETED two-step transfer.
+  const program = programFor(connection, idl, authority);
+  const [configPda] = deriveProtocolConfigPda(programId);
+  const [pendingPda] = derivePendingAuthorityPda(programId);
+  const config = await program.account.protocolConfigV0.fetchNullable(configPda);
+  if (!config) throw new Error(`ProtocolConfigV0 ${configPda.toBase58()} does not exist; run init first`);
+  if (await program.account.pendingAuthorityV0.fetchNullable(pendingPda)) {
+    throw new Error("An authority transfer is still pending; finish step 8 (the Squads accept) first");
+  }
+
+  // (b) A real Squads v4 multisig whose vault 0 is the protocol authority.
+  const multisigAccount = await connection.getAccountInfo(multisigPda);
+  if (!multisigAccount) {
+    throw new Error(
+      `--multisig ${multisigPda.toBase58()} does not exist (a vault with no SOL looks like this: pass the MULTISIG account, not the vault)`
+    );
+  }
+  if (!multisigAccount.owner.equals(SQUADS_V4_PROGRAM_ID)) {
+    throw new Error(
+      `--multisig ${multisigPda.toBase58()} is owned by ${multisigAccount.owner.toBase58()}, not Squads v4 (pass the MULTISIG account, not the vault)`
+    );
+  }
+  await multisig.accounts.Multisig.fromAccountAddress(connection, multisigPda); // decodes or throws
+  const [vault] = multisig.getVaultPda({ multisigPda, index: 0 });
+  if (vault.equals(multisigPda)) throw new Error("The derived vault equals the multisig address");
+  if (!vault.equals(config.authority)) {
+    throw new Error(
+      `Vault ${vault.toBase58()} of multisig ${multisigPda.toBase58()} is not the protocol authority (${config.authority.toBase58()}); wrong --multisig, or step 8 is not done`
+    );
+  }
+
+  // (c) The current upgrade authority is the key signing now.
+  const { programData, upgradeAuthority } = await upgradeAuthorityOf(connection, programId);
+  if (upgradeAuthority?.equals(vault)) {
+    print("upgrade_authority_already_vault", { programId: programId.toBase58(), vault: vault.toBase58() });
+    return;
+  }
+  if (!upgradeAuthority?.equals(authority.publicKey)) {
+    throw new Error(
+      `The upgrade authority is ${upgradeAuthority?.toBase58() ?? "none (immutable)"}, not AUTHORITY_KEYPAIR_PATH ${authority.publicKey.toBase58()}`
+    );
+  }
+
+  // (d) Show everything; (e) the operator confirms the vault.
+  print("upgrade_authority_transfer_plan", {
+    programId: programId.toBase58(),
+    programData: programData.toBase58(),
+    multisig: multisigPda.toBase58(),
+    vault: vault.toBase58(),
+    currentUpgradeAuthority: upgradeAuthority.toBase58(),
+    newUpgradeAuthority: vault.toBase58(),
+  });
+  const confirmAt = args.indexOf("--yes-i-checked");
+  if (confirmAt >= 0) {
+    if (args[confirmAt + 1] !== vault.toBase58()) {
+      throw new Error(`--yes-i-checked must be the full vault address ${vault.toBase58()}; nothing sent`);
+    }
+  } else {
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    const typed = (
+      await rl.question(`Type the last 8 characters of the vault ${vault.toBase58()} to confirm: `)
+    ).trim();
+    rl.close();
+    if (typed !== vault.toBase58().slice(-8)) throw new Error("Confirmation did not match; nothing sent");
+  }
+
+  // (f) BPF Upgradeable Loader SetAuthority (u32 tag 4): [ProgramData (w), current (s), new].
+  // SetAuthorityChecked (tag 7) needs the new authority to sign, which the vault PDA cannot here.
+  const ix = new TransactionInstruction({
+    programId: BPF_LOADER_UPGRADEABLE_ID,
+    keys: [
+      { pubkey: programData, isSigner: false, isWritable: true },
+      { pubkey: authority.publicKey, isSigner: true, isWritable: false },
+      { pubkey: vault, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from([4, 0, 0, 0]),
+  });
+  const signature = await program.provider.sendAndConfirm!(new anchor.web3.Transaction().add(ix));
+  const after = await upgradeAuthorityOf(connection, programId);
+  if (!after.upgradeAuthority?.equals(vault)) {
+    throw new Error(
+      `The upgrade authority is ${after.upgradeAuthority?.toBase58() ?? "none"} after the transfer, not the vault (${signature})`
+    );
+  }
+  print("upgrade_authority_transferred", {
+    programId: programId.toBase58(),
+    upgradeAuthority: vault.toBase58(),
+    signature,
+  });
+}
+
 const COMMANDS: Record<string, () => Promise<void>> = {
+  "set-upgrade-authority": setUpgradeAuthority,
   show,
   init,
   "propose-authority": proposeAuthority,
