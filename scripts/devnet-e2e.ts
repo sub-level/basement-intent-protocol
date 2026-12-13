@@ -42,6 +42,7 @@ import {
   buildCreateIntentV0Instruction,
   COIN_ASSET_NEUTRAL_GUARDS,
   deriveEscrowPda,
+  deriveOwnerSpenderPda,
   deriveProtocolConfigPda,
 } from "../packages/sdk/src";
 import {
@@ -404,6 +405,95 @@ async function main() {
     check("intent B account closed", (await connection.getAccountInfo(b.intent, "confirmed")) === null, true);
     check("intent B escrow closed", (await connection.getAccountInfo(b.escrow, "confirmed")) === null, true);
     console.log(`revoke tx fee ${revoke.fee} lamports; rent back ${b.rentLamports} lamports`);
+
+    // d. Delegated mode: funds stay in the owner's wallet; the spender PDA is approved for them.
+    const ownerProgramD = new anchor.Program<IntentVault>(
+      idl,
+      new anchor.AnchorProvider(connection, new anchor.Wallet(owner), { commitment: "confirmed" })
+    );
+    const [ownerSpender] = deriveOwnerSpenderPda(owner.publicKey, mint, program.programId);
+    const createDelegated = async (intentId: bigint, triggerCondition: "priceAtOrAbove" | "priceAtOrBelow") => {
+      const nowSecs = Math.floor(Date.now() / 1000);
+      const sig = await ownerProgramD.methods
+        .createDelegatedIntentV0({
+          intentId: new BN(intentId.toString()),
+          destinationOwner: destinationOwner.publicKey,
+          assetId: ASSET_ID,
+          triggerCondition: triggerCondition === "priceAtOrAbove" ? { priceAtOrAbove: {} } : { priceAtOrBelow: {} },
+          targetPriceE8: new BN(ONE_USD_E8.toString()),
+          minPoolLiquidityUsdE2: new BN(COIN_ASSET_NEUTRAL_GUARDS.minPoolLiquidityUsdE2.toString()),
+          maxTop10HolderBps: COIN_ASSET_NEUTRAL_GUARDS.maxTop10HolderBps,
+          rejectMintAuthority: COIN_ASSET_NEUTRAL_GUARDS.rejectMintAuthority,
+          rejectFreezeAuthority: COIN_ASSET_NEUTRAL_GUARDS.rejectFreezeAuthority,
+          minSpendAmount: new BN(MIN_SPEND.toString()),
+          maxSpendAmount: new BN(MAX_SPEND.toString()),
+          requiredConfirmations: REQUIRED_CONFIRMATIONS,
+          confirmationCooldownSecs: new BN(COOLDOWN_SECS),
+          expiresAt: new BN(nowSecs + EXPIRY_SECS),
+        } as any)
+        .accounts({ owner: owner.publicKey, escrowMint: mint, ownerTokenAccount: ownerAta, tokenProgram } as any)
+        .rpc();
+      const [intent] = PublicKey.findProgramAddressSync(
+        [Buffer.from("intent"), owner.publicKey.toBuffer(), new BN(intentId.toString()).toArrayLike(Buffer, "le", 8)],
+        program.programId
+      );
+      const stored = await program.account.intentV0.fetch(intent);
+      console.log(`created delegated intent ${intentId} ${intent.toBase58()} (${triggerCondition} $1): ${sig}`);
+      check(`intent ${intentId} funding mode delegated`, (stored as any).fundingMode, 1);
+      return { intent, protocolFeeBps: BigInt(stored.protocolFeeBps), keeperFeeBps: BigInt(stored.keeperFeeBps), rent: await lamports(connection, intent) };
+    };
+    const approval = async () => {
+      const acc = await getAccount(connection, ownerAta, "confirmed", tokenProgram);
+      return { delegate: acc.delegate?.toBase58() ?? null, amount: acc.delegatedAmount };
+    };
+
+    console.log("\n== Intent C (delegated, fires)");
+    const usdcBeforeC = await tokenBalance(connection, ownerAta, tokenProgram);
+    const c = await createDelegated(3n, "priceAtOrAbove");
+    check("owner USDC unchanged by delegated create", await tokenBalance(connection, ownerAta, tokenProgram), usdcBeforeC);
+    const apC = await approval();
+    check("owner ATA delegate is the spender PDA", apC.delegate ?? "none", ownerSpender.toBase58());
+    check("approval covers max spend", apC.amount, MAX_SPEND);
+    const destBeforeC = await tokenBalance(connection, destinationAta, tokenProgram);
+    let execC: string | undefined;
+    const deadlineC = Date.now() + DRIVE_TIMEOUT_MS;
+    while (Date.now() < deadlineC) {
+      const r = await evaluateAndStepIntent({ ...ctx, intentPubkey: c.intent });
+      console.log(`tick ${new Date().toISOString()} ${r.action}${r.txSignature ? ` sig=${r.txSignature}` : ""} :: ${r.reason}`);
+      if (r.action === "failed") throw new Error(`Keeper step failed on C: ${r.reason}`);
+      if (r.action === "executed") { execC = r.txSignature; break; }
+      await new Promise((res) => setTimeout(res, TICK_INTERVAL_MS));
+    }
+    if (!execC) {
+      failures.push("Intent C did not execute within 5 minutes");
+    } else {
+      const feeP = (MAX_SPEND * c.protocolFeeBps) / BPS_DENOMINATOR;
+      const feeK = (MAX_SPEND * c.keeperFeeBps) / BPS_DENOMINATOR;
+      console.log(`delegated execute signature ${execC}`);
+      check("destination received spend - fees (delegated)", (await tokenBalance(connection, destinationAta, tokenProgram)) - destBeforeC, MAX_SPEND - feeP - feeK);
+      check("owner USDC down exactly max spend (delegated)", usdcBeforeC - (await tokenBalance(connection, ownerAta, tokenProgram)), MAX_SPEND);
+      check("approval used up after execute", (await approval()).amount, 0n);
+      check("intent C account closed", (await connection.getAccountInfo(c.intent, "confirmed")) === null, true);
+    }
+
+    console.log("\n== Intent D (delegated, revoke)");
+    const usdcBeforeD = await tokenBalance(connection, ownerAta, tokenProgram);
+    const d = await createDelegated(4n, "priceAtOrBelow");
+    check("approval covers max spend (D)", (await approval()).amount, MAX_SPEND);
+    const stepD = await evaluateAndStepIntent({ ...ctx, intentPubkey: d.intent });
+    console.log(`keeper step on D: ${stepD.action} :: ${stepD.reason}`);
+    check("keeper does not fire D", stepD.action, "skipped");
+    const lamportsBeforeRevokeD = await lamports(connection, owner.publicKey);
+    const revokeD = await ownerProgramD.methods
+      .revokeDelegatedIntentV0()
+      .accountsPartial({ owner: owner.publicKey, intent: d.intent, ownerSpender, escrowMint: mint, ownerTokenAccount: ownerAta, tokenProgram })
+      .rpc();
+    console.log(`delegated revoke signature ${revokeD}`);
+    const revD = await txEvents(program, revokeD);
+    check("owner USDC unchanged by delegated revoke", await tokenBalance(connection, ownerAta, tokenProgram), usdcBeforeD);
+    check("approval cleared after last revoke", (await approval()).amount, 0n);
+    check("intent D account closed", (await connection.getAccountInfo(d.intent, "confirmed")) === null, true);
+    check("owner lamports: intent rent back minus fee (D)", (await lamports(connection, owner.publicKey)) - lamportsBeforeRevokeD, d.rent - revD.fee);
   } finally {
     sequenceStore.close();
   }
