@@ -4,7 +4,8 @@
  * any mismatch.
  *
  * Env (all required, no fallbacks):
- * - SOLANA_RPC_URL             devnet RPC
+ * - SOLANA_RPC_URL             devnet RPC (checked by genesis hash)
+ * - INTENT_VAULT_IDL_PATH      optional: another deployment's IDL (default target/idl/intent_vault.json)
  * - KEEPER_KEYPAIR_PATH        keeper: signs and pays record_tick / execute, receives the keeper fee
  * - ATTESTER_KEYPAIR_PATH      must be the attester stored in ProtocolConfigV0 (checked first)
  * - COINGECKO_API_KEY          real CoinGecko client (COINGECKO_API_BASE_URL optional)
@@ -51,6 +52,7 @@ import {
   loadCoinGeckoConfigFromEnv,
 } from "../packages/attester/src";
 import { evaluateAndStepIntent, KeeperContext } from "../packages/keeper/src";
+import { assertCluster } from "./lib/cluster";
 
 const ASSET_ID = "cg:bitcoin";
 const EXPECTED_DECIMALS = 6;
@@ -121,9 +123,8 @@ function isEvent(name: string, expected: string): boolean {
 
 async function main() {
   const connection = new Connection(requireEnv("SOLANA_RPC_URL"), "confirmed");
-  if (!requireEnv("SOLANA_RPC_URL").includes("devnet")) {
-    throw new Error("SOLANA_RPC_URL must point at devnet for this script");
-  }
+  // The chain, not the URL text, decides: devnet's genesis hash or nothing.
+  await assertCluster(connection, "devnet");
   const keeper = loadKeypair("KEEPER_KEYPAIR_PATH");
   const attester = loadKeypair("ATTESTER_KEYPAIR_PATH");
   const funder = loadKeypair("E2E_FUNDER_KEYPAIR_PATH");
@@ -133,9 +134,11 @@ async function main() {
   const provider = new anchor.AnchorProvider(connection, new anchor.Wallet(keeper), {
     commitment: "confirmed",
   });
-  const idl = JSON.parse(
-    readFileSync(resolve(__dirname, "../target/idl/intent_vault.json"), "utf8")
-  ) as IntentVault;
+  // INTENT_VAULT_IDL_PATH points the run at another deployment (its IDL's `address`), e.g. the
+  // mainnet-launch rehearsal program; default the devnet build's IDL.
+  const idlPath =
+    process.env.INTENT_VAULT_IDL_PATH?.trim() || resolve(__dirname, "../target/idl/intent_vault.json");
+  const idl = JSON.parse(readFileSync(resolve(idlPath), "utf8")) as IntentVault;
   const program = new anchor.Program<IntentVault>(idl, provider);
 
   const [protocolConfigPda] = deriveProtocolConfigPda(program.programId);

@@ -1,9 +1,21 @@
 import { BN } from "@coral-xyz/anchor";
 import { PublicKey } from "@solana/web3.js";
 
-export const INTENT_VAULT_PROGRAM_ID = new PublicKey(
+/** Devnet deployment (the default `declare_id!`). */
+export const INTENT_VAULT_PROGRAM_ID_DEVNET = new PublicKey(
   "7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ"
 );
+
+/**
+ * Mainnet-beta deployment (`--features mainnet`). A different id from devnet on purpose:
+ * attestations bind the program id, not the cluster.
+ */
+export const INTENT_VAULT_PROGRAM_ID_MAINNET = new PublicKey(
+  "Ec4DivaDiwGGTtnvkivTVswknNaGuuGC7dnhturQYrWZ"
+);
+
+/** Default program id for the SDK helpers: devnet. Pass the mainnet id explicitly on mainnet. */
+export const INTENT_VAULT_PROGRAM_ID = INTENT_VAULT_PROGRAM_ID_DEVNET;
 
 export const PROTOCOL_CONFIG_SEED = Buffer.from("protocol_config");
 export const INTENT_SEED = Buffer.from("intent");

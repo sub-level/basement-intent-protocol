@@ -2,7 +2,7 @@
  * Initializes `ProtocolConfigV0` on devnet after `anchor deploy --provider.cluster devnet`.
  *
  * Env (all required, no fallbacks):
- * - SOLANA_RPC_URL            devnet RPC
+ * - SOLANA_RPC_URL            devnet RPC (checked by genesis hash; anything else is refused)
  * - AUTHORITY_KEYPAIR_PATH    protocol authority + rent payer; must be the program's upgrade
  *                             authority (the program rejects anyone else: UnauthorizedInitializer)
  * - ATTESTER_KEYPAIR_PATH     only its public key is stored onchain as `attester`; must be a
@@ -32,6 +32,7 @@ import { BN } from "@coral-xyz/anchor";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import type { IntentVault } from "../target/types/intent_vault";
 import { deriveProtocolConfigPda, derivePendingAttesterPda } from "../packages/sdk/src";
+import { assertCluster } from "./lib/cluster";
 
 const BPF_LOADER_UPGRADEABLE_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 
@@ -82,9 +83,8 @@ function loadKeypair(envName: string): Keypair {
 
 async function main() {
   const rpcUrl = requireEnv("SOLANA_RPC_URL");
-  if (!rpcUrl.includes("devnet")) {
-    throw new Error("SOLANA_RPC_URL must point at devnet for this script");
-  }
+  // The chain, not the URL text, decides: devnet's genesis hash or nothing.
+  await assertCluster(new Connection(rpcUrl, "confirmed"), "devnet");
   const authority = loadKeypair("AUTHORITY_KEYPAIR_PATH");
   const attester = loadKeypair("ATTESTER_KEYPAIR_PATH").publicKey;
   const treasuryOwner = new PublicKey(requireEnv("PROTOCOL_TREASURY_OWNER"));

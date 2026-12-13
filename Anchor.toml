@@ -12,6 +12,12 @@ intent_vault = "7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ"
 [programs.devnet]
 intent_vault = "7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ"
 
+# Mainnet program id. Build with `scripts/build-program.sh mainnet` (cargo feature `mainnet`), never
+# `anchor build` alone (that builds the devnet id). Keypair: kept out of git, see
+# docs/runbooks/mainnet-launch.md.
+[programs.mainnet]
+intent_vault = "Ec4DivaDiwGGTtnvkivTVswknNaGuuGC7dnhturQYrWZ"
+
 [registry]
 url = "https://api.apr.dev"
 

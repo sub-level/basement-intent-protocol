@@ -12,6 +12,12 @@ pub mod state;
 use instructions::*;
 use state::MarketAttestationV1;
 
+// Program ids. Signatures bind the program id, not the cluster, so mainnet has its own id (and its
+// own attester key). Default build = devnet; `--features mainnet` = mainnet (scripts/build-program.sh).
+// The mainnet program keypair is kept out of git (docs/runbooks/mainnet-launch.md).
+#[cfg(feature = "mainnet")]
+declare_id!("Ec4DivaDiwGGTtnvkivTVswknNaGuuGC7dnhturQYrWZ");
+#[cfg(not(feature = "mainnet"))]
 declare_id!("7zhLiCJDxkFLab2X4sRovEBRhDMnSMU5EYG81aD6e1UQ");
 
 #[program]
