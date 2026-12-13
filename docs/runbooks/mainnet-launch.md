@@ -40,7 +40,7 @@ treasury, keeper and faucet; none of that carries over. There is **no faucet on 
 
 | Role | File / place | Holds | Signs |
 |---|---|---|---|
-| Deployer = initial upgrade + protocol authority (D) | `~/.config/basement/mainnet/deployer.json`, founder laptop | ~2.0 SOL during the launch, then emptied | deploy, `init`, `propose-authority`, `set-upgrade-authority` |
+| Deployer = initial upgrade + protocol authority (D) | `~/.config/basement/mainnet/deployer.json`, founder laptop | 3.2 SOL during the launch, then emptied | deploy, `init`, `propose-authority`, `set-upgrade-authority` |
 | Squads members M1, M2, M3 | each on its own device / person (e.g. founder phone wallet, founder Ledger, a second person) | ~0.02 SOL each for fees | multisig approvals |
 | Squads vault (V) | PDA of the multisig, no key | nothing | after step 8: every protocol config change and every upgrade |
 | Attester (A) | generated on the laptop, secret goes ONLY to Fly (`INTENTS_MAINNET_ATTESTER_SECRET`), then the local file is moved offline | 0 SOL, never funded | price readings (off-chain Ed25519) |
@@ -66,24 +66,28 @@ Measured on the rehearsal build (`intent_vault.so` = 595,352 bytes) with today's
 (`solana rent 595397 -u mainnet-beta` = 1.533476875 SOL; ProgramData is the .so plus 45 bytes of
 header). Rent is refundable when an account is closed; fees are not.
 
-| Step | Payer | Locked (rent) | Temporary | Fees (approx.) |
-|---|---|---|---|---|
-| 5. Deploy: ProgramData (595,397 B) | D | 1.5335 SOL | | |
-| 5. Deploy: Program account (36 B) | D | 0.0011 SOL | | |
-| 5. Deploy: buffer (returned to D when the deploy lands) | D | | 1.5335 SOL | ~600 write txs x 5,000 lamports + priority fee: 0.003-0.05 SOL |
-| 6. `init` (ProtocolConfigV0) | D | ~0.0015 SOL | | 0.00001 SOL |
-| 7. Squads multisig (account + Squads' own creation fee, read from chain) | M1 | ~0.004 SOL | | 0.00001 SOL |
-| 8. `propose-authority` (PendingAuthorityV0, refunded on accept) | D | | ~0.0013 SOL | 0.00001 SOL |
-| 8. Squads vault tx + proposal (rent; reclaimable in the Squads app) | M1 | ~0.006 SOL | | 0.00003 SOL |
-| 8-9. approvals / executes | M2, any member | | | 0.00001 SOL each |
-| 10. `set-upgrade-authority` | D | | | 0.00001 SOL |
-| Keeper float | K | | | ~0.00002 SOL per reading (tick); a fire also opens payee token accounts once (0.002 SOL each) |
+Measured in the devnet rehearsal (same rent as mainnet today):
 
-**Fund:** D with **3.2 SOL** (1.54 locked + 1.54 temporary + fees and priority-fee headroom; about
-1.6 SOL comes back after the deploy, sweep it to cold storage after step 10). M1 with 0.05 SOL, M2
-and M3 with 0.02 SOL each. K with 0.25 SOL (a 30 s keeper with a few open orders spends well under
-0.01 SOL a day; alert below 0.05). Total to buy: **about 3.6 SOL**, of which about 1.54 SOL stays
-locked in the program while it exists.
+| Step | Payer | Stays locked (rent) | Temporary | Fees paid (rehearsal) |
+|---|---|---|---|---|
+| 5. Deploy: ProgramData (595,397 B) | D | 1.533476875 SOL | | |
+| 5. Deploy: Program account (36 B) | D | 0.0004223 SOL | | |
+| 5. Deploy: buffer | D | | none extra: the loader moves the buffer's lamports into ProgramData | 0.0032 SOL (~600 writes at 5,000 lamports + priority fee) |
+| 6. `init` (ProtocolConfigV0 + pause, one tx) | D | | | 0.00064 SOL incl. config rent |
+| 7. Squads multisig (Squads' mainnet creation fee is 0 today, read from chain) | M1 | ~0.0009 SOL | | 0.00001 SOL |
+| 8. `propose-authority` (PendingAuthorityV0 rent, refunded to D on accept) | D | | ~0.0013 SOL | 0.000005 SOL |
+| 8, 10. Squads vault tx + proposal per action (reclaimable in the Squads app) | M1 | ~0.0022 SOL each | | 0.00002 SOL |
+| 8, 10. approve / execute | M2 / any member | | | 0.000005 SOL each |
+| 9. `set-upgrade-authority` | D | | | 0.000005 SOL |
+| 9. Optional proof the old key cannot upgrade (buffer, closed right after) | D | | 1.5335 SOL | 0.0032 SOL (the refused upgrade fails in simulation and costs nothing) |
+| 11. Keeper float | K | | | ~0.00001-0.00002 SOL per reading; a fire may open payee token accounts once (0.002 SOL each) |
+
+**Fund:** D with **3.2 SOL** (1.537 SOL for the deploy, 1.54 SOL returned after the optional proof
+in step 9, the rest is headroom for priority fees; without the step 9 proof 1.6 SOL is enough).
+After step 9 about 1.65 SOL is left on D: sweep it to cold storage. M1 with 0.05 SOL, M2 and M3
+with 0.02 SOL each. K with 0.25 SOL (a 30 s keeper with a few open orders spends well under 0.01 SOL
+a day; alert below 0.05). Total to buy: **about 3.6 SOL**; about 1.54 SOL stays locked in the
+program while it exists.
 
 Re-measure before the real deploy (the numbers move with the code and with rent):
 
@@ -100,7 +104,12 @@ scripts/build-program.sh mainnet
 
 Builds with `--features mainnet` (the mainnet `declare_id!`), `--arch v3`, writes
 `target/deploy/intent_vault-mainnet.so` + `.sha256` and `target/idl/intent_vault-mainnet.json`, and
-fails if the mainnet program id is not inside the .so. Record the sha256. Never deploy
+fails if the mainnet program id is not inside the .so. The IDL is rewritten to the mainnet id
+everywhere it appears (the top-level `address` AND the `program` account of
+`initialize_protocol_v0`); with the devnet id left in, `init` fails `InvalidProgramId` (the
+rehearsal hit exactly this). The 2026-12-13 mainnet build's sha256 is
+`af7a339e425b415cfdfaa6bc0b05ebaa6a0b9c6a1ac53fdf02e62a1054a79dd9` (595,352 bytes); rebuild and
+compare, the build is reproducible on the same toolchain. Record the sha256. Never deploy
 `target/deploy/intent_vault.so` directly: that name is whatever was built last (devnet by default).
 
 Check the program id the keypair holds is the one the build expects:
@@ -129,14 +138,27 @@ solana program deploy target/deploy/intent_vault-mainnet.so \
   -u $RPC
 ```
 
-If it stops halfway, the buffer keeps the SOL. Recover it, then retry:
+`--use-rpc` sends every write through `$RPC`: only use it with a paid RPC. On a public endpoint
+the ~600 writes hit `429 Too Many Requests` (the rehearsal did, on public devnet); leave it off
+there and the CLI sends to the leaders directly.
+
+If it stops halfway, the buffer keeps the SOL. Resume with the same buffer (the rehearsal did
+this; only the buffer AUTHORITY signs writes, so the buffer's seed phrase is not needed):
+
+```bash
+solana program deploy target/deploy/intent_vault-mainnet.so --buffer <buffer> \
+  --program-id ~/.config/basement/intent_vault-mainnet-program.json \
+  --keypair ~/.config/basement/mainnet/deployer.json \
+  --upgrade-authority ~/.config/basement/mainnet/deployer.json \
+  --with-compute-unit-price 50000 --max-sign-attempts 100 -u $RPC
+```
+
+Or give up on it and get the SOL back:
 
 ```bash
 solana program show --buffers -u $RPC --keypair ~/.config/basement/mainnet/deployer.json
 solana program close <buffer> -u $RPC --keypair ~/.config/basement/mainnet/deployer.json
 ```
-
-(Or resume with `solana program deploy --buffer <buffer> ...`.)
 
 Verify:
 
@@ -225,10 +247,12 @@ solana program set-upgrade-authority Ec4DivaDiwGGTtnvkivTVswknNaGuuGC7dnhturQYrW
   --new-upgrade-authority <VAULT> --skip-new-upgrade-authority-signer-check \
   --keypair ~/.config/basement/mainnet/deployer.json -u $RPC
 solana program show Ec4DivaDiwGGTtnvkivTVswknNaGuuGC7dnhturQYrWZ -u $RPC   # Authority: <VAULT>
+solana transaction-history $(solana-keygen pubkey ~/.config/basement/mainnet/deployer.json) -u $RPC --limit 1   # the CLI prints no signature; record this one
 ```
 
-Prove the old key no longer can upgrade (costs nothing: the CLI refuses before sending, or the
-loader refuses `IncorrectAuthority`). Do it with a buffer you close right after:
+Prove the old key no longer can upgrade. The upgrade itself costs nothing (it fails in
+simulation: `Incorrect upgrade authority provided`), but it needs a written buffer, which locks
+1.53 SOL until you close it right after:
 
 ```bash
 solana program write-buffer target/deploy/intent_vault-mainnet.so --keypair ~/.config/basement/mainnet/deployer.json -u $RPC   # prints <buffer>

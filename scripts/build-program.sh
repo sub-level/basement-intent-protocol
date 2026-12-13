@@ -8,8 +8,8 @@
 #
 # Both clusters only accept sBPF v3 deployments (SIMD-0500), so both builds use --arch v3.
 # Output: target/deploy/intent_vault-<cluster>.so (+ .sha256) and target/idl/intent_vault-<cluster>.json.
-# The IDL differs between clusters only in `address`, so the cluster IDL is the built IDL with the
-# address rewritten (anchor 0.30.1's `idl build` takes no cargo features).
+# The IDL differs between clusters only in the program id, so the cluster IDL is the built IDL with
+# every occurrence of the devnet id rewritten (anchor 0.30.1's `idl build` takes no cargo features).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -50,13 +50,22 @@ fi
 # The IDL (same for every cluster except the address).
 mkdir -p target/idl target/types
 RUSTUP_TOOLCHAIN=nightly-2025-02-03 anchor idl build -p intent_vault -o target/idl/intent_vault.json -t target/types/intent_vault.ts >/dev/null
+# `anchor idl build` compiles the default (devnet) features, so the devnet id is in the IDL twice:
+# the top-level `address` and the `program` account of initialize_protocol_v0 (an address
+# constraint). Every occurrence must become the cluster's id, or Anchor clients pass the devnet id
+# and the program refuses with InvalidProgramId (found in the 2026-12-13 rehearsal).
 node -e '
   const fs = require("fs");
-  const [cluster, id] = process.argv.slice(1);
-  const idl = JSON.parse(fs.readFileSync("target/idl/intent_vault.json", "utf8"));
-  idl.address = id;
-  fs.writeFileSync(`target/idl/intent_vault-${cluster}.json`, JSON.stringify(idl, null, 2) + "\n");
-' "$CLUSTER" "$EXPECTED_ID"
+  const [cluster, id, devnetId] = process.argv.slice(1);
+  const text = fs.readFileSync("target/idl/intent_vault.json", "utf8");
+  const out = text.split(devnetId).join(id);
+  const idl = JSON.parse(out);
+  if (idl.address !== id || (id !== devnetId && out.includes(devnetId))) {
+    console.error("IDL still names the devnet program id");
+    process.exit(1);
+  }
+  fs.writeFileSync(`target/idl/intent_vault-${cluster}.json`, out);
+' "$CLUSTER" "$EXPECTED_ID" "$DEVNET_ID"
 
 SO=target/deploy/intent_vault-$CLUSTER.so
 cp target/deploy/intent_vault.so "$SO"
