@@ -20,3 +20,4 @@ dist/
 
 # Squads v4 test fixtures, fetched by scripts/fetch-test-fixtures.sh
 tests/fixtures/
+.vercel
