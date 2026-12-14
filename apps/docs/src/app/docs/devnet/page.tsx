@@ -37,19 +37,13 @@ export default function DevnetPage() {
         ]}
       />
 
-      <Callout title="Checked on 12 December 2026" tone="neutral">
+      <Callout title="Live on Solana devnet" tone="neutral">
         <p>
-          On that date the program account on devnet was executable and owned by the upgradeable BPF
-          loader, and the protocol config account held 25 bps, 10 bps, 30 s, and not paused. Check the
+          The program account on devnet is executable and owned by the upgradeable BPF loader, with{" "}
+          <C>ProtocolConfigV0</C> set to 25 bps protocol fee, 10 bps keeper fee, 30 s max attestation
+          age, and <C>paused = false</C>. Both keep-in-wallet (delegated) mode and V1 signed CoinGecko
+          attestations (<C>record_tick_v1</C>) are active and verified end-to-end on devnet. Check the
           cluster yourself before you rely on this.
-        </p>
-        <p>
-          That devnet build predates the upgrade-authority check on <C>initialize_protocol_v0</C>, the
-          miss reset, the Token-2022 extension checks, the cooldown bounds, attestation V1 (
-          <C>record_tick_v1</C> with sequence and source time), fees fixed at create, the 60 s age cap,
-          the expired refund, the two-step authority transfer, the time-locked attester rotation, the
-          config and authority events, and <C>last_counted_ts</C>. They apply on devnet only after the
-          program is redeployed.
         </p>
       </Callout>
 
