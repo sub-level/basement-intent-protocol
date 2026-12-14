@@ -8,28 +8,31 @@ export default function HowItWorksPage() {
     <Page
       eyebrow="Docs"
       title="How an intent works"
-      lead="One intent is created Armed and ends when it is executed, revoked, or refunded after expiry, which closes its accounts. Every step below is an instruction in the intent_vault program, or the keeper that calls it."
+      lead="One intent is created Armed while your tokens stay in your wallet behind a capped approval, and ends when it is executed, revoked, or expired. Every step below is an instruction in the intent_vault program, or the keeper that calls it."
     >
-      <Callout title="Two funding modes" tone="neutral">
+      <Callout title="Keep-in-wallet is the default mode" tone="neutral">
         <p>
-          The steps below describe escrow mode, where the tokens move into an escrow at create. In
-          keep-in-wallet (delegated) mode the tokens stay in the owner&apos;s wallet until the order
-          fires; the ticks, confirmations, and freshness rules are the same. See{" "}
-          <a href="#delegated">Keep-in-wallet mode</a> below and{" "}
+          Basement launches with <strong>keep-in-wallet (delegated) mode</strong>: your tokens never
+          leave your wallet until the order fires. The program also includes an optional escrow mode
+          (not used by Basement Buy When) where ticks, confirmations, and freshness rules work the
+          same. See <a href="#escrow">Optional escrow mode</a> below and{" "}
           <a href="/docs/funding-modes">funding modes</a>.
         </p>
       </Callout>
 
       <H2 id="lifecycle">The lifecycle</H2>
       <Steps>
-        <Step title="Create and escrow">
+        <Step title="Create and approve">
           <p>
-            The owner signs <C>create_intent_v0</C>. The program checks the rule, stores it in a new{" "}
-            <C>IntentV0</C> account, and moves the full <C>max_spend_amount</C> from the owner&apos;s token
-            account into an escrow token account owned by the intent. The owner pays rent for both
-            accounts. The intent starts in status <C>Armed</C>, its creation time is stored as{" "}
-            <C>last_attestation_ts</C>, and the current protocol and keeper fee rates are copied into
-            it, so later config changes do not apply to it.
+            The owner signs <C>create_delegated_intent_v0</C>. The program checks the rule, verifies the
+            owner&apos;s associated token account (ATA) for the mint holds at least{" "}
+            <C>max_spend_amount</C>, stores the rule in a new <C>IntentV0</C> account, and approves the
+            owner&apos;s spender PDA (<C>[&quot;spender&quot;, owner, mint]</C>) for the sum of{" "}
+            <C>max_spend_amount</C> across all open delegated orders on that mint. No tokens move. The
+            owner pays rent for <C>IntentV0</C> (returned on close) and, on the first delegated order
+            for that mint, for <C>OwnerSpenderV0</C> (117 bytes). The intent starts in status{" "}
+            <C>Armed</C>, its creation time is stored as <C>last_attestation_ts</C>, and the current
+            protocol and keeper fee rates are copied into it, so later config changes do not apply to it.
           </p>
         </Step>
         <Step title="The keeper watches CoinGecko">
@@ -82,93 +85,61 @@ export default function HowItWorksPage() {
         </Step>
         <Step title="Execute">
           <p>
-            Once the count is reached, a keeper calls <C>execute_intent_v0</C> with a{" "}
+            Once the count is reached, a keeper calls <C>execute_delegated_intent_v0</C> with a{" "}
             <C>spend_amount</C> between <C>min_spend_amount</C> and <C>max_spend_amount</C>; the
             reference keeper always spends <C>max_spend_amount</C>. The last recorded reading (
             <C>last_attestation_ts</C>) must still be within the protocol&apos;s maximum attestation age
             (at most 60 s; 30 s on devnet). Because a reading&apos;s timestamp may be up to 15 s ahead
             of the cluster clock, that window can stretch to the maximum age plus 15 s. The reference
             keeper sends execute in the same transaction as the tick that completes the run:{" "}
-            <C>[Ed25519 verify, record_tick_v1, execute_intent_v0]</C>, so the freshness check always
-            passes. On a run that is already complete, it records the next reading (a same-source hit
-            too, which refreshes the timestamp without counting) and executes in the same transaction;
-            if that reading is a miss, it is recorded alone and resets the count. The program pays
-            the net amount to the destination owner&apos;s token account, the protocol fee to the
-            treasury, and the keeper fee to the keeper, at the fee rates stored on the intent.
+            <C>[Ed25519 verify, record_tick_v1, execute_delegated_intent_v0]</C>, so the freshness check
+            always passes. On a run that is already complete, it records the next reading (a same-source
+            hit too, which refreshes the timestamp without counting) and executes in the same
+            transaction; if that reading is a miss, it is recorded alone and resets the count.
           </p>
-        </Step>
-        <Step title="Refund">
           <p>
-            In the same instruction, whatever is left in escrow after <C>spend_amount</C> goes back to
-            the owner&apos;s token account. The escrow token account and the <C>IntentV0</C> account
-            are both closed, and the rent of both goes to the owner. The program emits{" "}
-            <C>IntentExecutedV0</C>.
+            If the owner&apos;s ATA still holds <C>spend_amount</C> and still approves the spender PDA
+            for it, the program moves the net amount to the destination owner&apos;s token account, the
+            protocol fee to the treasury, and the keeper fee to the keeper (at the fee rates stored on
+            the intent), closes the <C>IntentV0</C> account (rent to the owner), and emits{" "}
+            <C>IntentExecutedV0</C>. Nothing needs to be refunded because nothing left the wallet until
+            this moment. If the balance or approval is short, execute fails with{" "}
+            <C>DelegatedFundsUnavailable</C> or <C>DelegationMissing</C> and the intent stays{" "}
+            <C>Armed</C>, so it can still fire after the owner tops up or re-approves.
           </p>
         </Step>
       </Steps>
 
-      <H2 id="delegated">Keep-in-wallet mode</H2>
-      <ul>
-        <li>
-          <strong>Create.</strong> The owner signs <C>create_delegated_intent_v0</C>. Same checks as{" "}
-          <C>create_intent_v0</C>, plus the owner&apos;s associated token account for the mint must
-          hold <C>max_spend_amount</C> now (nothing is set aside, so open orders can add up to more
-          than the balance; the first to fire wins). No tokens move: that account approves the owner&apos;s spender PDA (
-          <C>[&quot;spender&quot;, owner, mint]</C>) for the sum of <C>max_spend_amount</C> over all the
-          owner&apos;s open delegated orders on that mint.
-        </li>
-        <li>
-          <strong>Confirm.</strong> <C>record_tick_v1</C> works the same for both modes.
-        </li>
-        <li>
-          <strong>Execute.</strong> A keeper calls <C>execute_delegated_intent_v0</C>. If the wallet
-          still holds <C>spend_amount</C> and still approves the spender for it, the net amount and the
-          fees move straight from the wallet, signed by the spender PDA, and the intent closes (rent to
-          the owner). Otherwise it fails with <C>DelegatedFundsUnavailable</C> or{" "}
-          <C>DelegationMissing</C> and the intent stays Armed, so it can still fire after the owner
-          tops up or re-approves. Nothing is refunded, because nothing left the wallet.
-        </li>
-        <li>
-          <strong>Revoke.</strong> The owner signs <C>revoke_delegated_intent_v0</C>: the intent
-          always closes, and the approval is set to what the owner&apos;s other open delegated orders
-          on the mint still reserve (cleared at 0), unless another app holds the delegate slot, the
-          account is frozen, or Token-2022 CPI Guard blocks it (see{" "}
-          <a href="/docs/funding-modes#revoke-approval">funding modes</a>).
-        </li>
-        <li>
-          <strong>Expiry.</strong> Anyone can call <C>expire_delegated_intent_v0</C> after{" "}
-          <C>expires_at</C>, also while paused. It closes the intent (rent to the owner) and releases its
-          reservation; it cannot change the approval.
-        </li>
-      </ul>
-
       <H2 id="revoke">Revoke</H2>
       <p>
-        While an intent is <C>Armed</C>, the owner can sign <C>revoke_intent_v0</C> at any time. The
-        program returns the whole escrow balance to the owner&apos;s token account, closes the escrow
-        token account and the <C>IntentV0</C> account (rent of both to the owner), and emits{" "}
-        <C>IntentRevokedV0</C>. Revoke works when the protocol is paused and after the intent has
-        expired.
+        While an intent is <C>Armed</C>, the owner can sign <C>revoke_delegated_intent_v0</C> at any
+        time, including when the protocol is paused and after expiry. The program always closes the{" "}
+        <C>IntentV0</C> account (rent to the owner), subtracts the order from{" "}
+        <C>OwnerSpenderV0.reserved_total</C>, lowers the token approval to what remaining open delegated
+        orders still reserve (or clears it at 0, unless another app holds the delegate slot, the account
+        is frozen, or Token-2022 CPI Guard blocks it — see{" "}
+        <a href="/docs/funding-modes#revoke-approval">funding modes</a>), and emits{" "}
+        <C>IntentRevokedV0</C>.
       </p>
 
       <H2 id="expiry">Expiry</H2>
       <p>
         Every intent has an <C>expires_at</C> unix timestamp, which must be in the future at creation.
-        Once the cluster clock reaches it, <C>record_tick_v1</C> and <C>execute_intent_v0</C> fail with{" "}
-        <C>IntentExpired</C>. From then on anyone can call <C>refund_expired_intent_v0</C>: it returns
-        the whole escrow to the owner&apos;s token account, closes both accounts (rent to the owner),
-        and emits <C>IntentExpiredRefundedV0</C>. It works while the protocol is paused, and the caller
-        cannot redirect the funds. The reference keeper calls it for every expired Armed intent it
-        steps. The owner can still revoke instead.
+        Once the cluster clock reaches it, <C>record_tick_v1</C> and{" "}
+        <C>execute_delegated_intent_v0</C> fail with <C>IntentExpired</C>. From then on anyone can call{" "}
+        <C>expire_delegated_intent_v0</C>: it closes the <C>IntentV0</C> account (rent to the owner),
+        releases its reservation on <C>OwnerSpenderV0</C>, and emits <C>IntentExpiredRefundedV0</C>. It
+        works while the protocol is paused; it cannot change the token approval without the owner&apos;s
+        signature. The reference keeper calls it for every expired Armed intent it steps. The owner can
+        still revoke instead.
       </p>
 
-      <Callout title="No account stays open">
+      <Callout title="No intent account stays open">
         <p>
-          Execute, revoke, and the expired refund close both the escrow token account and the{" "}
-          <C>IntentV0</C> account, so
-          the owner gets back all the rent paid at creation. After that the intent address holds no
-          account. The <C>IntentExecutedV0</C>, <C>IntentRevokedV0</C>, and{" "}
-          <C>IntentExpiredRefundedV0</C> events in the transaction logs are the record of how it ended.
+          Execute, revoke, and expiry all close the <C>IntentV0</C> account and return its rent to the
+          owner. After that the intent address holds no account. The <C>IntentExecutedV0</C>,{" "}
+          <C>IntentRevokedV0</C>, and <C>IntentExpiredRefundedV0</C> events in the transaction logs are
+          the record of how it ended.
         </p>
         <p>
           The owner can create a new intent with the same <C>intent_id</C>, which reuses the same
@@ -179,6 +150,16 @@ export default function HowItWorksPage() {
           counting up across the re-creation.
         </p>
       </Callout>
+
+      <H2 id="escrow">Optional escrow mode</H2>
+      <p>
+        Basement Buy When uses keep-in-wallet mode only. For integrators who want funds locked up front,
+        the program also exposes escrow instructions (<C>create_intent_v0</C>, <C>execute_intent_v0</C>,{" "}
+        <C>revoke_intent_v0</C>, <C>refund_expired_intent_v0</C>) where <C>max_spend_amount</C> moves
+        into a program-owned escrow token account at creation and any unspent remainder is refunded on
+        execute, revoke, or expiry. See <a href="/docs/funding-modes">funding modes</a> for the full
+        comparison.
+      </p>
 
       <H2 id="who-signs">Who signs what</H2>
       <ul>

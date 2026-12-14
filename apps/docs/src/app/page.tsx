@@ -5,7 +5,7 @@ export default function OverviewPage() {
     <Page
       eyebrow="Docs"
       title="Basement Intent Protocol"
-      lead="A Solana program that holds your tokens in escrow and only pays them out when signed CoinGecko market data says your condition happened."
+      lead="A Solana program for conditional buys where your tokens stay in your wallet behind a capped approval and only move when signed CoinGecko market data confirms your condition."
     >
       <div className="buttons">
         <Button href="/docs/how-it-works" variant="orange">
@@ -18,14 +18,16 @@ export default function OverviewPage() {
       <p>
         An intent is a rule like &quot;if NVDAx drops below $160, pay up to 300 USDC to this
         seller&quot;. You write the rule once. The program <C>intent_vault</C> stores it in an account on
-        Solana and moves your tokens (any SPL or Token-2022 mint) into an escrow account that only the
-        program controls.
+        Solana and approves a per-owner spender PDA on your token account (any SPL or Token-2022 mint)
+        for your open orders. Your tokens stay in your wallet until the order fires — nothing is locked
+        in escrow.
       </p>
       <p>
         A keeper watches the market on CoinGecko. When the price meets your rule, it submits a market
         reading signed by the protocol&apos;s attester key. The program checks the signature, the age of
         the reading, and every limit you set. After enough readings pass, the keeper settles: the
-        program pays the destination, takes fees, refunds anything unspent, and closes the escrow.
+        program moves up to your cap straight from your wallet to the destination, takes fees, and
+        closes the intent account.
       </p>
 
       <H2 id="problem">The problem it solves</H2>
@@ -45,7 +47,7 @@ export default function OverviewPage() {
       <H2 id="start">Where to go next</H2>
       <Cards>
         <Card href="/docs/how-it-works" title="How an intent works">
-          Create, escrow, ticks, confirmations, execute, refund, revoke, and expiry.
+          Create, approve, ticks, confirmations, execute, revoke, and expiry.
         </Card>
         <Card href="/docs/guardrails" title="Guardrails">
           Every check the program runs before it records a reading or pays out.
@@ -60,7 +62,7 @@ export default function OverviewPage() {
           All seventeen instructions with their accounts and args.
         </Card>
         <Card href="/developers/sdk" title="SDK">
-          Build <C>create_intent_v0</C> without Anchor, derive PDAs, sign attestations.
+          Build <C>create_delegated_intent_v0</C> without Anchor, derive PDAs, sign attestations.
         </Card>
       </Cards>
     </Page>

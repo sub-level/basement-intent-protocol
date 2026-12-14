@@ -13,24 +13,24 @@ export default function SafetyPage() {
       <H2 id="enforced">What the program enforces</H2>
       <ul>
         <li>
-          <strong>Non-custodial escrow.</strong> Escrowed tokens sit in a token account whose authority
-          is the intent PDA. Only this program can move them, and only to the accounts each instruction
-          checks.
-        </li>
-        <li>
-          <strong>Keep-in-wallet orders spend only what each order allows.</strong> In delegated mode
-          the owner&apos;s token account approves the owner&apos;s spender PDA (
+          <strong>Keep-in-wallet orders spend only what each order allows (default mode).</strong> In
+          delegated mode the owner&apos;s token account approves the owner&apos;s spender PDA (
           <C>[&quot;spender&quot;, owner, mint]</C>). The program signs as that PDA only in{" "}
           <C>execute_delegated_intent_v0</C>, for an Armed delegated intent whose owner and mint are the
           spender&apos;s seeds, moving at most that intent&apos;s <C>max_spend_amount</C> from that
           owner&apos;s associated token account (any other account fails with{" "}
-          <C>OwnerTokenAccountNotAta</C>), to the intent&apos;s fixed destination owner and the fee accounts at
-          the intent&apos;s fixed rates. The spender tracks the sum of open delegated orders (
-          <C>reserved_total</C>), and every path that closes one (execute, revoke, expire) subtracts it.
-          Escrow-mode and delegated instructions each refuse the other mode (<C>WrongFundingMode</C>).
-          Execute screens the mint&apos;s Token-2022 extensions again, so a mint re-created with a
-          transfer fee, hook, or permanent delegate cannot be filled from. Revoke always closes the
-          order, also when the account is frozen or has CPI Guard on.
+          <C>OwnerTokenAccountNotAta</C>), to the intent&apos;s fixed destination owner and the fee
+          accounts at the intent&apos;s fixed rates. The spender tracks the sum of open delegated orders
+          (<C>reserved_total</C>), and every path that closes one (execute, revoke, expire) subtracts
+          it. Delegated and optional escrow instructions each refuse the other mode (
+          <C>WrongFundingMode</C>). Execute screens the mint&apos;s Token-2022 extensions again, so a
+          mint re-created with a transfer fee, hook, or permanent delegate cannot be filled from. Revoke
+          always closes the order, also when the account is frozen or has CPI Guard on.
+        </li>
+        <li>
+          <strong>Optional non-custodial escrow.</strong> In optional escrow mode (not used by Basement
+          Buy When), escrowed tokens sit in a token account whose authority is the intent PDA. Only this
+          program can move them, and only to the accounts each instruction checks.
         </li>
         <li>
           <strong>Exact destination.</strong> The net payout goes to a token account owned by the{" "}
@@ -83,12 +83,12 @@ export default function SafetyPage() {
           initialize.
         </li>
         <li>
-          <strong>Owner exit.</strong> The owner can revoke an Armed intent at any time, including while
-          the protocol is paused, and get the full escrow balance back. After expiry anyone can call{" "}
-          <C>refund_expired_intent_v0</C>, which also works while paused and can only pay the owner.
-          Delegated intents have <C>revoke_delegated_intent_v0</C> and the permissionless{" "}
-          <C>expire_delegated_intent_v0</C>, both working while paused; their tokens never left the
-          wallet.
+          <strong>Owner exit.</strong> The owner can revoke an Armed intent at any time with{" "}
+          <C>revoke_delegated_intent_v0</C>, including while the protocol is paused, closing the intent
+          and releasing its reservation; tokens never left the wallet. After expiry anyone can call{" "}
+          <C>expire_delegated_intent_v0</C> (also while paused). Optional escrow intents have{" "}
+          <C>revoke_intent_v0</C> and permissionless <C>refund_expired_intent_v0</C>, both returning the
+          escrow balance to the owner.
         </li>
         <li>
           <strong>Smart-wallet owners.</strong> An intent&apos;s owner can be a program-derived address,

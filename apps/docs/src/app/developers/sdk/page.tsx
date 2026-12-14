@@ -8,7 +8,7 @@ export default function SdkPage() {
     <Page
       eyebrow="Developers"
       title="SDK"
-      lead="@basement-protocol/sdk parses asset ids, derives PDAs, builds create_intent_v0 and the delegated-mode create, revoke, and re-approve instructions without Anchor, and serializes and signs attestations."
+      lead="@basement-protocol/sdk parses asset ids, derives PDAs, builds the keep-in-wallet (delegated) create, revoke, and re-approve instructions (plus optional escrow create_intent_v0) without Anchor, and serializes and signs attestations."
     >
       <Callout title="Workspace package" tone="neutral">
         <p>
@@ -18,25 +18,29 @@ export default function SdkPage() {
         </p>
       </Callout>
 
-      <H2 id="create">Create an intent</H2>
+      <H2 id="create">Create a keep-in-wallet intent (default)</H2>
       <p>
-        <C>buildCreateIntentV0Instruction(owner, assetId, args, accounts)</C> validates the asset id with
-        the same rules as the program, derives the config, intent, and escrow PDAs, and Borsh encodes the
-        args. It returns <C>{"{ instruction, intent, escrowTokenAccount }"}</C>. Add the instruction to
-        your own transaction; the owner signs.
+        <C>buildCreateDelegatedIntentV0Instruction(owner, assetId, args, accounts)</C> validates the
+        asset id with the same rules as the program, derives the config, intent, and{" "}
+        <C>OwnerSpenderV0</C> PDAs, and Borsh encodes the args. It returns{" "}
+        <C>{"{ instruction, intent, ownerSpender, ownerTokenAccount }"}</C>. No tokens move: the
+        owner&apos;s ATA approves <C>ownerSpender</C> for every open delegated order of the owner on
+        that mint. Add the instruction to your own transaction; the owner signs.
       </p>
       <Code
         code={`
 import { PublicKey, Transaction } from "@solana/web3.js";
 import {
-  buildCreateIntentV0Instruction,
+  buildCreateDelegatedIntentV0Instruction,
+  buildReapproveOwnerSpenderInstruction,
+  buildRevokeDelegatedIntentV0Instruction,
   COIN_ASSET_NEUTRAL_GUARDS,
   coingeckoCoinAssetId,
 } from "@basement-protocol/sdk";
 
 const assetId = coingeckoCoinAssetId("nvidia-xstock"); // "cg:nvidia-xstock"
 
-const { instruction, intent, escrowTokenAccount } = buildCreateIntentV0Instruction(
+const { instruction, intent, ownerSpender } = buildCreateDelegatedIntentV0Instruction(
   owner,
   assetId,
   {
@@ -46,51 +50,35 @@ const { instruction, intent, escrowTokenAccount } = buildCreateIntentV0Instructi
     targetPriceE8: 16_000_000_000n,          // $160.00
     ...COIN_ASSET_NEUTRAL_GUARDS,             // required for cg: assets
     minSpendAmount: 300_000_000n,             // 300 USDC (6 decimals)
-    maxSpendAmount: 300_000_000n,             // escrowed at creation
+    maxSpendAmount: 300_000_000n,             // stays in wallet behind approval
     requiredConfirmations: 2,
     confirmationCooldownSecs: 15n,
     expiresAt: BigInt(Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60),
   },
-  { escrowMint: usdcMint } // ownerTokenAccount defaults to the owner's ATA
+  { escrowMint: usdcMint } // uses the owner's ATA
 );
 
 const tx = new Transaction().add(instruction);
-`}
-      />
-      <p>
-        <C>accounts</C> also takes <C>ownerTokenAccount</C>, <C>tokenProgram</C> (defaults to the legacy
-        Token program; pass <C>TOKEN_2022_PROGRAM_ID</C> for Token-2022 mints), and <C>programId</C>.
-        Amounts accept <C>BN</C> or <C>bigint</C>.
-      </p>
 
-      <H2 id="delegated">Keep-in-wallet (delegated) mode</H2>
-      <p>
-        <C>buildCreateDelegatedIntentV0Instruction(owner, assetId, args, accounts)</C> takes the same
-        args and accounts as <C>buildCreateIntentV0Instruction</C> and returns{" "}
-        <C>{"{ instruction, intent, ownerSpender, ownerTokenAccount }"}</C>. No tokens move: the
-        owner&apos;s token account approves <C>ownerSpender</C> for every open delegated order of the
-        owner on that mint, replacing any other approval on that token account.
-      </p>
-      <Code
-        code={`
-import {
-  buildCreateDelegatedIntentV0Instruction,
-  buildReapproveOwnerSpenderInstruction,
-  buildRevokeDelegatedIntentV0Instruction,
-} from "@basement-protocol/sdk";
-
-const { instruction, intent, ownerSpender } = buildCreateDelegatedIntentV0Instruction(
-  owner, assetId, args, { escrowMint: usdcMint }
-);
-
-// Cancel: closes the intent and lowers the approval to what the other open orders reserve.
+// Cancel: closes the intent and lowers the approval to what remaining open orders reserve.
 const revokeIx = buildRevokeDelegatedIntentV0Instruction(owner, intent, { escrowMint: usdcMint });
 
-// After another app replaced the approval: approve the spender again for the stored
-// OwnerSpenderV0.reserved_total (read it with program.account.ownerSpenderV0.fetch).
+// After another app replaced the approval: approve the spender again for OwnerSpenderV0.reserved_total.
 const reapproveIx = buildReapproveOwnerSpenderInstruction(owner, usdcMint, reservedTotal, 6);
 `}
       />
+      <p>
+        <C>accounts</C> also takes <C>tokenProgram</C> (defaults to the legacy Token program; pass{" "}
+        <C>TOKEN_2022_PROGRAM_ID</C> for Token-2022 mints) and <C>programId</C>. Amounts accept{" "}
+        <C>BN</C> or <C>bigint</C>.
+      </p>
+
+      <H2 id="escrow">Optional escrow mode</H2>
+      <p>
+        For integrators who want tokens locked in an escrow PDA at creation,{" "}
+        <C>buildCreateIntentV0Instruction(owner, assetId, args, accounts)</C> takes the same args and
+        returns <C>{"{ instruction, intent, escrowTokenAccount }"}</C>.
+      </p>
 
       <H2 id="exports">Exports</H2>
       <h3>Asset ids (src/asset.ts)</h3>

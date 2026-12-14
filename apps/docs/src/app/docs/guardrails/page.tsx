@@ -33,6 +33,8 @@ export default function GuardrailsPage() {
             "cooldown x (required_confirmations - 1) is shorter than the time left until expiry",
             <C key="e">CooldownExceedsExpiry</C>,
           ],
+          ["Owner's associated token account (ATA) is used (keep-in-wallet)", <C key="e">OwnerTokenAccountNotAta</C>],
+          ["Owner's ATA holds at least max_spend_amount at create (keep-in-wallet)", <C key="e">InsufficientOwnerBalance</C>],
           ["Asset id is valid", <a key="e" href="/docs/assets">asset id errors</a>],
           ["cg: intents use neutral guards", <C key="e">CoinAssetGuardsNotNeutral</C>],
         ]}
@@ -165,6 +167,8 @@ export default function GuardrailsPage() {
           ["Spend amount is above zero", <C key="e">ZeroSpendAmount</C>],
           ["Spend amount is at least min_spend_amount", <C key="e">BelowMinSpend</C>],
           ["Spend amount is at most max_spend_amount", <C key="e">ExceedsMaxSpend</C>],
+          ["Owner's ATA holds at least spend_amount (keep-in-wallet)", <C key="e">DelegatedFundsUnavailable</C>],
+          ["Owner's ATA still approves the spender PDA for spend_amount (keep-in-wallet)", <C key="e">DelegationMissing</C>],
         ]}
       />
       <p>
@@ -188,14 +192,16 @@ export default function GuardrailsPage() {
       <Table
         head={["Check", "Error"]}
         rows={[
-          ["refund_expired_intent_v0: the intent is Armed", <C key="e">IntentNotArmed</C>],
+          ["expire_delegated_intent_v0: the intent is Armed", <C key="e">IntentNotArmed</C>],
           ["The cluster time is at or after expires_at", <C key="e">IntentNotExpired</C>],
-          ["The refund goes to a token account owned by intent.owner", <C key="e">ConstraintTokenOwner</C>],
         ]}
       />
       <p>
-        Anyone can call it, and it is not blocked by pause. The whole escrow goes back to the owner and
-        both accounts close, with their rent, to the owner.
+        Anyone can call <C>expire_delegated_intent_v0</C>, and it is not blocked by pause. It closes the{" "}
+        <C>IntentV0</C> account (rent to the owner) and releases its reservation on{" "}
+        <C>OwnerSpenderV0</C>. Because tokens never left the wallet, nothing needs to be refunded. (In
+        optional escrow mode, <C>refund_expired_intent_v0</C> returns the escrowed tokens to a token
+        account owned by <C>intent.owner</C> and closes both accounts.)
       </p>
     </Page>
   );

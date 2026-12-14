@@ -7,7 +7,7 @@ export function GET() {
   const lines = [
     "# Basement Intent Protocol",
     "",
-    "> A Solana program for conditional buys: tokens are either held in escrow or stay in the owner's wallet under a capped approval, and are only paid out when signed CoinGecko market data says the owner's condition happened. Devnet beta.",
+    "> A Solana program for conditional buys: your tokens stay in your wallet behind a capped approval (with an optional escrow mode) and only move when signed CoinGecko market data confirms your condition. Devnet beta.",
     "",
     ...NAV.flatMap((group) => [
       `## ${group.title}`,

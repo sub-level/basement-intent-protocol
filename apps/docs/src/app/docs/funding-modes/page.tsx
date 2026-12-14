@@ -8,40 +8,40 @@ export default function FundingModesPage() {
     <Page
       eyebrow="Docs"
       title="Funding modes"
-      lead="An intent is funded in one of two ways: escrow, where the tokens move into an escrow owned by the intent at create, or keep-in-wallet (delegated), where they stay in the owner's wallet until the order fires. The rule, the readings, and the confirmations work the same in both."
+      lead="Basement launches with keep-in-wallet (delegated) mode: your tokens stay in your wallet behind a capped approval until the order fires. The program also supports an optional escrow mode where tokens are locked at create. The rule, the readings, and the confirmations work the same in both."
     >
-      <H2 id="compare">Escrow and keep-in-wallet</H2>
+      <H2 id="compare">Keep-in-wallet (default) and escrow (optional)</H2>
       <Table
-        head={["", "Escrow (funding_mode 0)", "Keep-in-wallet (funding_mode 1)"]}
+        head={["", "Keep-in-wallet (funding_mode 1, default)", "Escrow (funding_mode 0, optional)"]}
         wrap
         rows={[
-          ["Create", <C key="c">create_intent_v0</C>, <C key="d">create_delegated_intent_v0</C>],
+          ["Create", <C key="d">create_delegated_intent_v0</C>, <C key="c">create_intent_v0</C>],
           [
             "At create",
-            "max_spend_amount moves from the owner's token account into an escrow token account owned by the intent",
             "No tokens move. The owner's associated token account (ATA) for the mint must hold max_spend_amount now. It approves the owner's spender PDA for the sum of max_spend_amount over the owner's open delegated orders on that mint",
+            "max_spend_amount moves from the owner's token account into an escrow token account owned by the intent",
           ],
           [
             "Fire",
-            <C key="c">execute_intent_v0</C>,
             <C key="d">execute_delegated_intent_v0</C>,
+            <C key="c">execute_intent_v0</C>,
           ],
           [
             "Where the payment comes from",
-            "The escrow; the unspent rest is refunded to the owner",
             "The owner's associated token account, signed by the spender PDA; nothing to refund",
+            "The escrow; the unspent rest is refunded to the owner",
           ],
-          ["Cancel", <C key="c">revoke_intent_v0</C>, <C key="d">revoke_delegated_intent_v0</C>],
-          ["After expiry (anyone)", <C key="c">refund_expired_intent_v0</C>, <C key="d">expire_delegated_intent_v0</C>],
+          ["Cancel", <C key="d">revoke_delegated_intent_v0</C>, <C key="c">revoke_intent_v0</C>],
+          ["After expiry (anyone)", <C key="d">expire_delegated_intent_v0</C>, <C key="c">refund_expired_intent_v0</C>],
           [
             "Can the order fail to fire for lack of funds?",
-            "No: the funds are locked in the escrow",
             "Yes, if the wallet no longer holds the amount (also because another of the owner's orders spent it first), the approval was replaced, or the account is frozen. The intent stays Armed and can fire later",
+            "No: the funds are locked in the escrow",
           ],
           [
             "Rent the owner pays",
-            "Intent account and escrow token account, both returned on close",
             "Intent account (returned on close), plus the spender account once per owner and mint (117 bytes, never closed)",
+            "Intent account and escrow token account, both returned on close",
           ],
         ]}
       />
@@ -52,12 +52,7 @@ export default function FundingModesPage() {
       </p>
 
       <H2 id="signs">What the user signs</H2>
-      <H3>Escrow</H3>
-      <p>
-        One transaction with <C>create_intent_v0</C>. It moves <C>max_spend_amount</C> out of the wallet
-        at once. Cancelling (<C>revoke_intent_v0</C>) returns all of it.
-      </p>
-      <H3>Keep-in-wallet</H3>
+      <H3>Keep-in-wallet (default)</H3>
       <p>
         One transaction with <C>create_delegated_intent_v0</C>. It creates the intent and, inside the
         same instruction, approves the owner&apos;s spender PDA (<C>[&quot;spender&quot;, owner,
@@ -68,6 +63,11 @@ export default function FundingModesPage() {
         <C>revoke_delegated_intent_v0</C>) sets the approval to what the remaining orders reserve, or
         clears it when none remain (with the exceptions under{" "}
         <a href="#revoke-approval">Revoke and the approval</a>).
+      </p>
+      <H3>Escrow (optional)</H3>
+      <p>
+        One transaction with <C>create_intent_v0</C>. It moves <C>max_spend_amount</C> out of the wallet
+        at once. Cancelling (<C>revoke_intent_v0</C>) returns all of it.
       </p>
 
       <H3 id="ata">The owner&apos;s associated token account</H3>
