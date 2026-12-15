@@ -2,6 +2,8 @@
 
 Open Solana protocol for **market-gated onchain intents** bridging CoinGecko's long tail (51M+ onchain tokens, DEX pools, tokenized stocks, ETFs, and commodities) with physical vaulted RWAs and autonomous AI agents.
 
+**Docs and the 2:43 explainer video: [intents.basementcollectors.com](https://intents.basementcollectors.com)**
+
 Built from scratch from **1 Dec 2026** for **Long Tail: a CoinGecko API Hackathon on Solana (AI Agents Track)**.
 
 ## The Problem
