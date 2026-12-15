@@ -14,6 +14,16 @@ export default function OverviewPage() {
         <Button href="/developers">Developer quickstart</Button>
       </div>
 
+      <video
+        controls
+        playsInline
+        preload="metadata"
+        poster="/video/basement-intent-protocol.jpg"
+        src="/video/basement-intent-protocol.mp4"
+        aria-label="Basement Intent Protocol explainer, 2 minutes 43 seconds"
+        style={{ width: "100%", aspectRatio: "16 / 9", borderRadius: 16, background: "#000", marginTop: 24 }}
+      />
+
       <H2 id="what">What it is</H2>
       <p>
         An intent is a rule like &quot;if NVDAx drops below $160, pay up to 300 USDC to this
